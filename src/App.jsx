@@ -55,20 +55,44 @@ export function App() {
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return
 
-    supabase.auth.getSession().then(({ data }) => {
-      const user = data?.session?.user || null
-      setAuthUser(user)
-      if (user?.user_metadata?.role) {
-        setActiveRole(user.user_metadata.role)
+    async function syncUserRole(user) {
+      if (!user) {
+        setAuthUser(null)
+        return
       }
+      if (user.user_metadata?.role) {
+        setAuthUser(user)
+        setActiveRole(user.user_metadata.role)
+        return
+      }
+      try {
+        const { data: profile } = await supabase
+          .from('users')
+          .select('role, name')
+          .eq('id', user.id)
+          .single()
+        const resolvedRole = profile?.role || 'Customer'
+        const enrichedUser = {
+          ...user,
+          user_metadata: {
+            ...user.user_metadata,
+            role: resolvedRole,
+            name: profile?.name || user.user_metadata?.name || user.email,
+          },
+        }
+        setAuthUser(enrichedUser)
+        setActiveRole(resolvedRole)
+      } catch {
+        setAuthUser(user)
+      }
+    }
+
+    supabase.auth.getSession().then(({ data }) => {
+      syncUserRole(data?.session?.user || null)
     })
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      const user = session?.user || null
-      setAuthUser(user)
-      if (user?.user_metadata?.role) {
-        setActiveRole(user.user_metadata.role)
-      }
+      syncUserRole(session?.user || null)
     })
 
     return () => {
@@ -229,11 +253,14 @@ export function App() {
       <AuthModal
         isOpen={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
-        onAuthSuccess={(user) => {
+        onAuthSuccess={(user, resolvedRole) => {
+          setErrorMsg('')
           setAuthUser(user)
-          if (user?.user_metadata?.role) {
-            setActiveRole(user.user_metadata.role)
+          const nextRole = resolvedRole || user?.user_metadata?.role
+          if (nextRole) {
+            setActiveRole(nextRole)
           }
+          loadData(true)
         }}
       />
     </div>

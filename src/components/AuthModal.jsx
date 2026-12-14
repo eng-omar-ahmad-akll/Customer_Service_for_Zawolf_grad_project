@@ -2,6 +2,50 @@ import { useState } from 'react'
 import { X, LogIn, UserPlus, AlertCircle, CheckCircle2 } from 'lucide-react'
 import { supabase, isSupabaseConfigured } from '../lib/supabase'
 
+function mapAuthErrorToArabic(err) {
+  const msg = (err?.message || '').toLowerCase()
+  if (msg.includes('invalid login credentials')) {
+    return 'بيانات الدخول غير صحيحة. تأكد من البريد الإلكتروني وكلمة المرور.'
+  }
+  if (msg.includes('email not confirmed')) {
+    return 'يرجى تأكيد بريدك الإلكتروني أولاً عبر الرابط المرسل إليك.'
+  }
+  if (msg.includes('password') && (msg.includes('6') || msg.includes('weak'))) {
+    return 'كلمة المرور ضعيفة: يجب أن تتكون من 6 أحرف على الأقل.'
+  }
+  if (msg.includes('user already registered') || msg.includes('already been registered')) {
+    return 'هذا البريد الإلكتروني مسجل بالفعل. يمكنك تسجيل الدخول.'
+  }
+  if (msg.includes('signup is disabled')) {
+    return 'إنشاء الحسابات الجديدة معطل حالياً في إعدادات Supabase.'
+  }
+  return err?.message || 'حدث خطأ أثناء المصادقة. يرجى المحاولة مرة أخرى.'
+}
+
+async function resolveUserRoleAndName(user) {
+  const metaRole = user?.user_metadata?.role
+  const metaName = user?.user_metadata?.name
+  if (metaRole) {
+    return { role: metaRole, name: metaName || user.email }
+  }
+  try {
+    const { data: profile } = await supabase
+      .from('users')
+      .select('role, name')
+      .eq('id', user.id)
+      .single()
+    if (profile?.role) {
+      return {
+        role: profile.role,
+        name: profile.name || metaName || user.email,
+      }
+    }
+  } catch {
+    // Fallback gracefully if public.users row does not exist yet
+  }
+  return { role: 'Customer', name: metaName || user?.email || 'مستخدم' }
+}
+
 export function AuthModal({ isOpen, onClose, onAuthSuccess }) {
   const [mode, setMode] = useState('login') // 'login' | 'signup'
   const [email, setEmail] = useState('')
@@ -34,31 +78,51 @@ export function AuthModal({ isOpen, onClose, onAuthSuccess }) {
           password,
         })
         if (error) throw error
-        onAuthSuccess?.(data.user)
+
+        const resolved = await resolveUserRoleAndName(data.user)
+        const enrichedUser = {
+          ...data.user,
+          user_metadata: {
+            ...data.user.user_metadata,
+            role: resolved.role,
+            name: resolved.name,
+          },
+        }
+        onAuthSuccess?.(enrichedUser, resolved.role)
         onClose()
       } else {
+        const cleanName = name.trim() || email.split('@')[0]
         const { data, error } = await supabase.auth.signUp({
           email: email.trim(),
           password,
           options: {
             data: {
-              name: name.trim() || email.split('@')[0],
+              name: cleanName,
               role,
             },
           },
         })
         if (error) throw error
-        if (data.session) {
-          onAuthSuccess?.(data.user)
+
+        if (data.session && data.user) {
+          const enrichedUser = {
+            ...data.user,
+            user_metadata: {
+              ...data.user.user_metadata,
+              name: cleanName,
+              role,
+            },
+          }
+          onAuthSuccess?.(enrichedUser, role)
           onClose()
         } else {
           setSuccessMsg(
-            'تم إنشاء الحساب بنجاح! يرجى تأكيد البريد الإلكتروني إذا كان التفعيل مفعلاً في Supabase.'
+            'تم إنشاء الحساب بنجاح! يرجى تأكيد البريد الإلكتروني إذا كان التفعيل مفعلاً في Supabase، ثم تسجيل الدخول.'
           )
         }
       }
     } catch (err) {
-      setErrorMsg(err.message || 'حدث خطأ أثناء المصادقة')
+      setErrorMsg(mapAuthErrorToArabic(err))
     } finally {
       setLoading(false)
     }
