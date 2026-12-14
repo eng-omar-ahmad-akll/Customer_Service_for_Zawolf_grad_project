@@ -1115,7 +1115,11 @@ export async function updateUserSecuritySettings(userId, settings) {
 
   if (isSupabaseConfigured && supabase && userId) {
     try {
-      await supabase.from('users').update(payload).eq('id', userId)
+      const upsertRow = { id: userId, ...payload }
+      if (settings.email) upsertRow.email = settings.email
+      if (settings.name) upsertRow.name = settings.name
+      if (settings.role) upsertRow.role = settings.role
+      await supabase.from('users').upsert(upsertRow, { onConflict: 'id' })
     } catch {
       // Best-effort sync
     }
@@ -1228,6 +1232,8 @@ export async function confirmTelegramLinkVerification({
         action: 'verify',
         userId,
         email,
+        role: actorRole,
+        name: actorName,
         code: String(code || '').trim(),
         telegramUsername: cleanUsername,
         chatId,
@@ -1254,6 +1260,9 @@ export async function confirmTelegramLinkVerification({
   }
 
   const updated = await updateUserSecuritySettings(userId, {
+    email,
+    name: actorName,
+    role: actorRole,
     telegram_username: verifiedData?.telegram_username || cleanUsername,
     telegram_chat_id: verifiedData?.telegram_chat_id || chatId,
     telegram_verified: true,

@@ -100,15 +100,21 @@ export default async function handler(req, res) {
         })
       }
 
-      // 3. Persist verified Telegram fields to public.users
+      // 3. Persist verified Telegram fields to public.users (upsert guarantees row exists)
       if (supabaseClient) {
         const updatePayload = {
           telegram_username: cleanUsername,
           telegram_chat_id: chatId || null,
           telegram_verified: true,
         }
+        if (cleanEmail) updatePayload.email = cleanEmail
+        if (body.role) updatePayload.role = body.role
+        if (body.name) updatePayload.name = body.name
+
         if (userId) {
-          await supabaseClient.from('users').update(updatePayload).eq('id', userId)
+          await supabaseClient
+            .from('users')
+            .upsert({ id: userId, ...updatePayload }, { onConflict: 'id' })
         } else if (cleanEmail) {
           await supabaseClient
             .from('users')

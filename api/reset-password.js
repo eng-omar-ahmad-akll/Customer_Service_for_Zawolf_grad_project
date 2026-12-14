@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
-import { verifyOtpToken } from './_otpCrypto.js'
+import { verifyOtpToken, decodeOtpToken } from './_otpCrypto.js'
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -15,8 +15,12 @@ export default async function handler(req, res) {
       otpToken = '',
       newPassword = '',
     } = req.body || {}
-    let cleanEmail = String(email).trim().toLowerCase()
-    const cleanTelegramUsername = String(telegramUsername || (cleanEmail.startsWith('@') ? cleanEmail : ''))
+    const rawEmail = String(email).trim().toLowerCase()
+    const isTgIdent = rawEmail.startsWith('@') || (rawEmail && !rawEmail.includes('@'))
+    let cleanEmail = !isTgIdent ? rawEmail : ''
+    const cleanTelegramUsername = String(
+      telegramUsername || (isTgIdent ? rawEmail : '')
+    )
       .trim()
       .replace(/^@+/, '')
       .toLowerCase()
@@ -48,15 +52,17 @@ export default async function handler(req, res) {
       auth: { persistSession: false, autoRefreshToken: false },
     })
 
-    // Resolve email from telegram_username if user entered @username
-    if (cleanTelegramUsername && (!cleanEmail || !cleanEmail.includes('@'))) {
+    // Resolve user id / email from public.users if telegramUsername was provided
+    let resolvedUserId = null
+    if (cleanTelegramUsername && !cleanEmail) {
       const { data: userByTg } = await supabaseAdmin
         .from('users')
-        .select('email')
+        .select('id, email, telegram_chat_id')
         .ilike('telegram_username', cleanTelegramUsername)
         .maybeSingle()
-      if (userByTg?.email) {
-        cleanEmail = userByTg.email.toLowerCase()
+      if (userByTg) {
+        resolvedUserId = userByTg.id
+        if (userByTg.email) cleanEmail = userByTg.email.toLowerCase()
       }
     }
 
@@ -66,6 +72,13 @@ export default async function handler(req, res) {
       code: cleanCode,
       purpose: 'password_reset',
     })
+
+    if (verified && !cleanEmail) {
+      const tokenPayload = decodeOtpToken(otpToken)
+      if (tokenPayload?.identifier && tokenPayload.identifier.includes('@')) {
+        cleanEmail = tokenPayload.identifier.toLowerCase()
+      }
+    }
 
     if (!verified) {
       const nowIso = new Date().toISOString()
@@ -105,28 +118,44 @@ export default async function handler(req, res) {
       })
     }
 
-    // 3. Look up user by email via admin API
-    const { data: listData, error: listErr } =
-      await supabaseAdmin.auth.admin.listUsers({ perPage: 1000 })
+    // 3. Look up user by resolvedUserId, email, or user_metadata.telegram_username
+    let targetUserId = resolvedUserId
+    if (!targetUserId) {
+      const { data: listData, error: listErr } =
+        await supabaseAdmin.auth.admin.listUsers({ perPage: 1000 })
 
-    if (listErr) {
-      return res.status(500).json({ ok: false, error: listErr.message })
+      if (listErr) {
+        return res.status(500).json({ ok: false, error: listErr.message })
+      }
+
+      const matchedUser = (listData?.users || []).find((u) => {
+        const uEmail = (u.email || '').toLowerCase()
+        const uTg = String(u.user_metadata?.telegram_username || '')
+          .trim()
+          .replace(/^@+/, '')
+          .toLowerCase()
+        return (
+          (cleanEmail && uEmail === cleanEmail) ||
+          (cleanTelegramUsername && uTg === cleanTelegramUsername)
+        )
+      })
+
+      if (matchedUser) {
+        targetUserId = matchedUser.id
+      }
     }
 
-    const matchedUser = (listData?.users || []).find(
-      (u) => (u.email || '').toLowerCase() === cleanEmail
-    )
-
-    if (!matchedUser) {
+    if (!targetUserId) {
       return res.status(404).json({
         ok: false,
-        error: 'لم يتم العثور على حساب مسجل بهذا البريد الإلكتروني.',
+        error:
+          'لم يتم العثور على حساب مسجل بهذا البريد الإلكتروني أو اسم مستخدم تليجرام.',
       })
     }
 
     // 4. Update password directly via Admin API (zero Supabase built-in emails)
     const { error: updateErr } = await supabaseAdmin.auth.admin.updateUserById(
-      matchedUser.id,
+      targetUserId,
       { password: String(newPassword) }
     )
 

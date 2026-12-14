@@ -58,6 +58,7 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [name, setName] = useState('')
+  const [signupTelegramUsername, setSignupTelegramUsername] = useState('')
   const [role, setRole] = useState('Customer')
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
@@ -155,9 +156,11 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
         onClose()
       } else if (mode === 'forgot') {
         const rawIdent = forgotIdentifier.trim()
-        const isTgUsername = rawIdent.startsWith('@')
-        const emailVal = !isTgUsername && rawIdent.includes('@') ? rawIdent : ''
-        const tgVal = isTgUsername ? rawIdent : ''
+        const isTgUsername = rawIdent.startsWith('@') || !rawIdent.includes('@')
+        const emailVal = !isTgUsername ? rawIdent.toLowerCase() : ''
+        const tgVal = isTgUsername
+          ? rawIdent.replace(/^@+/, '').toLowerCase()
+          : ''
 
         if (!forgotOtpSent) {
           const otpRes = await requestOtpCode({
@@ -223,17 +226,46 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
         }
       } else {
         const cleanName = name.trim() || email.split('@')[0]
+        const cleanEmail = email.trim().toLowerCase()
+        const cleanTg = signupTelegramUsername
+          .trim()
+          .replace(/^@+/, '')
+          .toLowerCase()
+
+        if (!cleanTg) {
+          throw new Error('يرجى إدخال اسم مستخدم تليجرام (@username).')
+        }
+
         const { data, error } = await supabase.auth.signUp({
-          email: email.trim(),
+          email: cleanEmail,
           password,
           options: {
             data: {
               name: cleanName,
               role,
+              telegram_username: cleanTg,
             },
           },
         })
         if (error) throw error
+
+        if (data.user) {
+          try {
+            await supabase.from('users').upsert(
+              {
+                id: data.user.id,
+                email: cleanEmail,
+                name: cleanName,
+                role,
+                telegram_username: cleanTg,
+                active: true,
+              },
+              { onConflict: 'id' }
+            )
+          } catch {
+            // Non-blocking sync to public.users
+          }
+        }
 
         if (data.session && data.user) {
           const enrichedUser = {
@@ -242,6 +274,7 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
               ...data.user.user_metadata,
               name: cleanName,
               role,
+              telegram_username: cleanTg,
             },
           }
           onAuthSuccess?.(enrichedUser, role)
@@ -332,6 +365,21 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
                   onChange={(e) => setName(e.target.value)}
                   placeholder="مثال: أحمد محمود"
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-semibold text-slate-700 mb-1">
+                  اسم مستخدم تليجرام (@username)
+                </label>
+                <input
+                  type="text"
+                  required
+                  dir="ltr"
+                  value={signupTelegramUsername}
+                  onChange={(e) => setSignupTelegramUsername(e.target.value)}
+                  placeholder="@username"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono text-left focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
 

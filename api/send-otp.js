@@ -24,23 +24,32 @@ async function lookupTelegramChatId({ email, telegramUsername }) {
     auth: { persistSession: false, autoRefreshToken: false },
   })
 
-  if (telegramUsername) {
-    const cleanUname = String(telegramUsername).trim().replace(/^@+/, '').toLowerCase()
-    const { data } = await supabaseAdmin
-      .from('users')
-      .select('telegram_chat_id, telegram_verified')
-      .ilike('telegram_username', cleanUname)
-      .maybeSingle()
-    if (data?.telegram_verified && data?.telegram_chat_id) {
-      return String(data.telegram_chat_id)
+  const rawEmailOrUser = String(email || '').trim()
+  const derivedTg =
+    telegramUsername ||
+    (rawEmailOrUser.startsWith('@') || !rawEmailOrUser.includes('@')
+      ? rawEmailOrUser
+      : '')
+
+  if (derivedTg) {
+    const cleanUname = String(derivedTg).trim().replace(/^@+/, '').toLowerCase()
+    if (cleanUname) {
+      const { data } = await supabaseAdmin
+        .from('users')
+        .select('telegram_chat_id, telegram_verified')
+        .ilike('telegram_username', cleanUname)
+        .maybeSingle()
+      if (data?.telegram_verified && data?.telegram_chat_id) {
+        return String(data.telegram_chat_id)
+      }
     }
   }
 
-  if (email) {
+  if (rawEmailOrUser && rawEmailOrUser.includes('@') && !rawEmailOrUser.startsWith('@')) {
     const { data } = await supabaseAdmin
       .from('users')
       .select('telegram_chat_id, telegram_verified')
-      .ilike('email', String(email).trim())
+      .ilike('email', rawEmailOrUser)
       .maybeSingle()
     if (data?.telegram_verified && data?.telegram_chat_id) {
       return String(data.telegram_chat_id)

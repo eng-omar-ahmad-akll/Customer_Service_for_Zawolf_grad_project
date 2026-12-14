@@ -67,3 +67,15 @@ export function verifyOtpToken({ otpToken, code, purpose }) {
     return false
   }
 }
+
+export function decodeOtpToken(otpToken) {
+  if (!otpToken || typeof otpToken !== 'string' || !otpToken.includes('.')) {
+    return null
+  }
+  try {
+    const [encoded] = otpToken.split('.')
+    return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))
+  } catch {
+    return null
+  }
+}
