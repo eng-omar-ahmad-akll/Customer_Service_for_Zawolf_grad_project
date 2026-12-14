@@ -53,7 +53,7 @@ async function resolveUserRoleAndName(user) {
   return { role: 'Customer', name: metaName || user?.email || 'مستخدم' }
 }
 
-export function AuthModal({ isOpen, onClose, onAuthSuccess }) {
+export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }) {
   const [mode, setMode] = useState('login') // 'login' | 'signup' | 'forgot' | '2fa'
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -243,6 +243,13 @@ export function AuthModal({ isOpen, onClose, onAuthSuccess }) {
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {initialNotice && (
+            <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold leading-relaxed">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <span>{initialNotice}</span>
+            </div>
+          )}
+
           {!isSupabaseConfigured && (
             <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs leading-relaxed">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />

@@ -11,6 +11,8 @@ import {
   Activity,
   Clock,
   FileCheck2,
+  Eye,
+  X,
 } from 'lucide-react'
 import { runSecuritySelfTests } from '../security/securityTests'
 import { isSupabaseConfigured } from '../lib/supabase'
@@ -25,10 +27,11 @@ function getThreatLevel(log) {
   return 'INFO'
 }
 
-export function SocSecurityPanel({ auditLogs = [] }) {
+export function SocSecurityPanel({ auditLogs = [], requireAuthForAction }) {
   const [logFilter, setLogFilter] = useState('ALL') // 'ALL' | 'ALERTS' | 'SANITIZED'
   const [testResults, setTestResults] = useState(null)
   const [lastRunAt, setLastRunAt] = useState(null)
+  const [selectedAuditLog, setSelectedAuditLog] = useState(null)
 
   const socMetrics = useMemo(() => {
     const promptInjections = auditLogs.filter(
@@ -63,6 +66,7 @@ export function SocSecurityPanel({ auditLogs = [] }) {
   }, [auditLogs, logFilter])
 
   function handleRunTests() {
+    if (requireAuthForAction && !requireAuthForAction()) return
     const results = runSecuritySelfTests(auditLogs)
     setTestResults(results)
     setLastRunAt(new Date().toISOString())
@@ -396,14 +400,18 @@ export function SocSecurityPanel({ auditLogs = [] }) {
                   return (
                     <tr
                       key={log.id}
-                      className={
+                      onClick={() => setSelectedAuditLog(log)}
+                      title="اضغط لعرض التفاصيل الكاملة"
+                      className={`cursor-pointer transition ${
                         isAlert
-                          ? 'bg-rose-50/40 hover:bg-rose-50/70'
-                          : 'hover:bg-slate-50/70'
-                      }
+                          ? 'bg-rose-50/40 hover:bg-rose-50/80'
+                          : 'hover:bg-slate-50'
+                      }`}
                     >
                       <td className="py-3 px-4 font-semibold text-slate-800 whitespace-nowrap">
-                        {log.actor_type}
+                        {log.after_json?.actor_name
+                          ? `${log.actor_type} - ${log.after_json.actor_name}`
+                          : log.actor_type}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
                         <span
@@ -446,7 +454,10 @@ export function SocSecurityPanel({ auditLogs = [] }) {
                         {log.after_json ? JSON.stringify(log.after_json) : '—'}
                       </td>
                       <td className="py-3 px-4 text-slate-500 whitespace-nowrap">
-                        {formatDateTimeAr(log.created_at)}
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>{formatDateTimeAr(log.created_at)}</span>
+                          <Eye className="w-3.5 h-3.5 text-indigo-500" />
+                        </span>
                       </td>
                     </tr>
                   )
@@ -456,6 +467,101 @@ export function SocSecurityPanel({ auditLogs = [] }) {
           </table>
         </div>
       </section>
+
+      {/* SOC Audit Event Details Modal */}
+      {selectedAuditLog && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50">
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-base font-bold text-slate-900">
+                  تفاصيل الحدث الأمني (SOC Event Inspector)
+                </h3>
+                <span
+                  className={`font-mono text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                    getThreatLevel(selectedAuditLog) === 'HIGH'
+                      ? 'bg-rose-600 text-white border-rose-700'
+                      : getThreatLevel(selectedAuditLog) === 'MEDIUM'
+                        ? 'bg-amber-500 text-white border-amber-600'
+                        : getThreatLevel(selectedAuditLog) === 'LOW'
+                          ? 'bg-sky-100 text-sky-800 border-sky-200'
+                          : 'bg-slate-100 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  {getThreatLevel(selectedAuditLog)}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedAuditLog(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 transition"
+                aria-label="إغلاق"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 overflow-y-auto text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200/80">
+                <div>
+                  <span className="text-slate-500 block mb-0.5">
+                    الجهة المنفذة (Actor):
+                  </span>
+                  <span className="font-bold text-slate-900">
+                    {selectedAuditLog.after_json?.actor_name
+                      ? `${selectedAuditLog.actor_type} - ${selectedAuditLog.after_json.actor_name}`
+                      : `${selectedAuditLog.actor_type} (${selectedAuditLog.actor_id})`}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block mb-0.5">
+                    التوقيت (Timestamp):
+                  </span>
+                  <span className="font-bold text-slate-900">
+                    {formatDateTimeAr(selectedAuditLog.created_at)}
+                  </span>
+                </div>
+                <div className="sm:col-span-2">
+                  <span className="text-slate-500 block mb-0.5">
+                    نوع الحدث (Event Type):
+                  </span>
+                  <span className="font-mono font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">
+                    {selectedAuditLog.event}
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <span className="font-bold text-slate-700 block mb-1.5">
+                  الحالة قبل التغيير (Before Payload):
+                </span>
+                <pre
+                  dir="ltr"
+                  className="p-3.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[11px] overflow-x-auto whitespace-pre-wrap break-words"
+                >
+                  {selectedAuditLog.before_json
+                    ? JSON.stringify(selectedAuditLog.before_json, null, 2)
+                    : 'null (لا توجد بيانات سابقة)'}
+                </pre>
+              </div>
+
+              <div>
+                <span className="font-bold text-slate-700 block mb-1.5">
+                  الحالة بعد التغيير (After Payload):
+                </span>
+                <pre
+                  dir="ltr"
+                  className="p-3.5 rounded-xl bg-slate-900 text-emerald-300 font-mono text-[11px] overflow-x-auto whitespace-pre-wrap break-words"
+                >
+                  {selectedAuditLog.after_json
+                    ? JSON.stringify(selectedAuditLog.after_json, null, 2)
+                    : 'null'}
+                </pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

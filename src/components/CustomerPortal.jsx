@@ -52,6 +52,7 @@ export function CustomerPortal({
   tickets,
   messages,
   onDataChanged,
+  requireAuthForAction,
 }) {
   const [orderId, setOrderId] = useState('')
   const [messageText, setMessageText] = useState('')
@@ -80,6 +81,7 @@ export function CustomerPortal({
 
   async function handleSubmit(e) {
     e.preventDefault()
+    if (requireAuthForAction && !requireAuthForAction()) return
     if (!messageText.trim()) return
 
     setSubmitting(true)
@@ -113,6 +115,7 @@ export function CustomerPortal({
   }
 
   function startEditTicket(ticket, primaryMessage) {
+    if (requireAuthForAction && !requireAuthForAction()) return
     setConfirmDeleteId(null)
     setTicketActionFeedback(null)
     setEditingTicketId(ticket.id)
@@ -122,6 +125,7 @@ export function CustomerPortal({
 
   async function handleSaveEdit(e, ticket, primaryMessage) {
     e.preventDefault()
+    if (requireAuthForAction && !requireAuthForAction()) return
     if (!editDescription.trim()) return
 
     setSavingEdit(true)
@@ -158,6 +162,7 @@ export function CustomerPortal({
   }
 
   async function handleConfirmDelete(ticket, primaryMessage) {
+    if (requireAuthForAction && !requireAuthForAction()) return
     setDeletingId(ticket.id)
     setTicketActionFeedback(null)
     try {
@@ -191,6 +196,7 @@ export function CustomerPortal({
 
   async function handleSubmitReport(e, ticket) {
     e.preventDefault()
+    if (requireAuthForAction && !requireAuthForAction()) return
     if (!reportReason.trim()) return
     setSubmittingReport(true)
     setTicketActionFeedback(null)
@@ -411,6 +417,7 @@ export function CustomerPortal({
                       <button
                         type="button"
                         onClick={() => {
+                          if (requireAuthForAction && !requireAuthForAction()) return
                           setEditingTicketId(null)
                           setConfirmDeleteId(null)
                           setTicketActionFeedback(null)
@@ -427,6 +434,7 @@ export function CustomerPortal({
                       <button
                         type="button"
                         onClick={() => {
+                          if (requireAuthForAction && !requireAuthForAction()) return
                           setEditingTicketId(null)
                           setTicketActionFeedback(null)
                           setConfirmDeleteId(ticket.id)

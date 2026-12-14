@@ -45,6 +45,7 @@ export function SupportAgentView({
   messages,
   approvalRequests,
   onDataChanged,
+  requireAuthForAction,
 }) {
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('ALL')
@@ -136,6 +137,7 @@ export function SupportAgentView({
 
   async function handleSendReply(e) {
     e.preventDefault()
+    if (requireAuthForAction && !requireAuthForAction()) return
     if (!selectedTicket || !replyText.trim()) return
 
     setSendingReply(true)
@@ -165,6 +167,7 @@ export function SupportAgentView({
   }
 
   async function handleAgentApprovalDecision(approval, decision, orderAmount) {
+    if (requireAuthForAction && !requireAuthForAction()) return
     const ticket = tickets.find((t) => t.id === approval.ticket_id) || null
     setDecidingApprovalId(approval.id)
     setApprovalFeedback(null)
@@ -197,6 +200,7 @@ export function SupportAgentView({
 
   async function handleConfirmEscalation(e) {
     e.preventDefault()
+    if (requireAuthForAction && !requireAuthForAction()) return
     if (!selectedTicket || !escalationType || !escalationReason.trim()) return
 
     setSubmittingEscalation(true)

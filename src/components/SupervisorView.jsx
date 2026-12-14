@@ -39,6 +39,7 @@ export function SupervisorView({
   agentActions,
   auditLogs,
   onDataChanged,
+  requireAuthForAction,
 }) {
   const [processingId, setProcessingId] = useState(null)
   const [resolvingReportId, setResolvingReportId] = useState(null)
@@ -87,6 +88,7 @@ export function SupervisorView({
   }, [tickets])
 
   async function handleDecision(approval, decision) {
+    if (requireAuthForAction && !requireAuthForAction()) return
     const ticket = tickets.find((t) => t.id === approval.ticket_id) || null
     setProcessingId(approval.id)
     try {
@@ -105,6 +107,7 @@ export function SupervisorView({
   }
 
   async function handleResolveReported(ticket, decision) {
+    if (requireAuthForAction && !requireAuthForAction()) return
     setResolvingReportId(ticket.id)
     try {
       await resolveReportedTicketBySupervisor({

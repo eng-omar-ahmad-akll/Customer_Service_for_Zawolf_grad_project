@@ -15,6 +15,7 @@ export function App() {
   const [activeRole, setActiveRole] = useState('Customer')
   const [authUser, setAuthUser] = useState(null)
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false)
+  const [authPromptMessage, setAuthPromptMessage] = useState('')
   const [isProfileSecurityOpen, setIsProfileSecurityOpen] = useState(false)
 
   const [hubData, setHubData] = useState({
@@ -192,6 +193,15 @@ export function App() {
     setActiveRole(targetRole)
   }
 
+  function requireAuthForAction() {
+    if (authUser) return true
+    setAuthPromptMessage(
+      'وضع التصفح للزوار فقط: يرجى تسجيل الدخول أو إنشاء حساب لتنفيذ هذا الإجراء.'
+    )
+    setIsAuthModalOpen(true)
+    return false
+  }
+
   const effectiveRole = authUser?.user_metadata?.role || activeRole
 
   return (
@@ -200,7 +210,10 @@ export function App() {
         activeRole={effectiveRole}
         onSelectRole={handleSelectRole}
         authUser={authUser}
-        onOpenAuth={() => setIsAuthModalOpen(true)}
+        onOpenAuth={() => {
+          setAuthPromptMessage('')
+          setIsAuthModalOpen(true)
+        }}
         onOpenProfileSecurity={() => setIsProfileSecurityOpen(true)}
         onSignOut={handleSignOut}
         onRefresh={() => loadData(true)}
@@ -230,6 +243,7 @@ export function App() {
             tickets={hubData.tickets}
             messages={hubData.messages}
             onDataChanged={() => loadData(true)}
+            requireAuthForAction={requireAuthForAction}
           />
         ) : effectiveRole === 'Support Agent' ? (
           <SupportAgentView
@@ -241,6 +255,7 @@ export function App() {
             messages={hubData.messages}
             approvalRequests={hubData.approval_requests}
             onDataChanged={() => loadData(true)}
+            requireAuthForAction={requireAuthForAction}
           />
         ) : effectiveRole === 'Supervisor' ? (
           <SupervisorView
@@ -251,17 +266,26 @@ export function App() {
             agentActions={hubData.agent_actions}
             auditLogs={hubData.audit_logs}
             onDataChanged={() => loadData(true)}
+            requireAuthForAction={requireAuthForAction}
           />
         ) : (
-          <SocSecurityPanel auditLogs={hubData.audit_logs} />
+          <SocSecurityPanel
+            auditLogs={hubData.audit_logs}
+            requireAuthForAction={requireAuthForAction}
+          />
         )}
       </main>
 
       <AuthModal
         isOpen={isAuthModalOpen}
-        onClose={() => setIsAuthModalOpen(false)}
+        initialNotice={authPromptMessage}
+        onClose={() => {
+          setIsAuthModalOpen(false)
+          setAuthPromptMessage('')
+        }}
         onAuthSuccess={(user, resolvedRole) => {
           setErrorMsg('')
+          setAuthPromptMessage('')
           setAuthUser(user)
           const nextRole = resolvedRole || user?.user_metadata?.role
           if (nextRole) {
