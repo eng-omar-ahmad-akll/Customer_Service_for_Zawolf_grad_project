@@ -77,7 +77,7 @@ When unauthenticated (`authUser === null`), visitors can browse all 4 views in *
 
 2. **Custom Dual-Channel OTP Pipeline (Zero Supabase Default Email Limits)**
    - **[`api/send-otp.js`](api/send-otp.js)**: Sends 6-digit HTML Arabic OTP emails directly via Gmail SMTP (`nodemailer`) or Telegram Bot messages (`TELEGRAM_BOT_TOKEN`), with automatic `public.users` chat ID lookup.
-   - **[`api/telegram-link.js`](api/telegram-link.js)**: Performs a live `@username` handshake via `getMe` + `getUpdates` + `sendMessage`, verifying Telegram ownership before setting `telegram_verified = true`.
+   - **[`api/telegram-link.js`](api/telegram-link.js)**: Performs a live `@username` handshake via `getMe` + `getUpdates` + `sendMessage` with [`@omars_team_waselna_resolve_otp_bot`](https://t.me/omars_team_waselna_resolve_otp_bot?start=link), verifying Telegram ownership before setting `telegram_verified = true`.
    - **[`api/reset-password.js`](api/reset-password.js)**: Verifies single-use OTPs in `public.otp_codes` and updates passwords server-side via `supabaseAdmin.auth.admin.updateUserById(...)` (never calling `supabase.auth.resetPasswordForEmail()`).
 
 3. **2FA, Digital QR Identity Cards & Profile Security ([`ProfileSecurityModal.jsx`](src/components/ProfileSecurityModal.jsx))**
@@ -121,7 +121,7 @@ npm run build
 
 1. **Guest Read-Only Preview**: Open the app without logging in and switch across all 4 tabs in the TopBar (`Customer`, `Support Agent`, `Supervisor`, `Security Admin`). Attempt any write action (e.g., submitting a ticket or approving a request) to verify the Guest Read-Only Guard opens `AuthModal`.
 2. **Sign Up & Strict Role Lock**: Create an account with any of the 4 roles. Confirm the Quick Preview Switcher disappears and only the assigned role view is accessible.
-3. **Telegram Handshake & 2FA**: Open **الأمان والملف الشخصي**, link your Telegram `@username` via **فتح البوت (Start)** → **إرسال كود التوثيق**, verify the 6-digit code, and enable 2FA.
+3. **Telegram Handshake & 2FA**: Open **الأمان والملف الشخصي**, link your Telegram `@username` via **فتح البوت (Start)** ([`@omars_team_waselna_resolve_otp_bot`](https://t.me/omars_team_waselna_resolve_otp_bot?start=link)) → **إرسال كود التوثيق**, verify the 6-digit code, and enable 2FA.
 4. **Customer Escalation & Supervisor Override**: Submit a ticket as `Customer`, process/reject it as `Support Agent`, report it via **تصعيد / إبلاغ المشرف**, then log in as `Supervisor` to override it and inspect the untruncated `before_json`/`after_json` audit modal.
 5. **SOC & OWASP Self-Test**: Log in as `Security Admin` and click **"تشغيل فحص الأمان والـ OWASP"** to execute all 10 live security tests (`10/10 PASS`).
 

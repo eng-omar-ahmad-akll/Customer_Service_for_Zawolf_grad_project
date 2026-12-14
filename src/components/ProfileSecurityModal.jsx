@@ -38,7 +38,7 @@ export function ProfileSecurityModal({
   const [telegramUsername, setTelegramUsername] = useState('')
   const [telegramChatId, setTelegramChatId] = useState('')
   const [telegramVerified, setTelegramVerified] = useState(false)
-  const [botUsername, setBotUsername] = useState('WaselnaResolveBot')
+  const [botUsername, setBotUsername] = useState('omars_team_waselna_resolve_otp_bot')
   const [tgLinkCodeSent, setTgLinkCodeSent] = useState(false)
   const [tgLinkCode, setTgLinkCode] = useState('')
   const [tgPendingChatId, setTgPendingChatId] = useState('')

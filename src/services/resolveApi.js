@@ -1117,7 +1117,7 @@ export async function requestTelegramLinkOtp({
       needsStart: Boolean(json.needsStart),
       simulated: Boolean(json.simulated),
       chatId: json.chatId || '',
-      botUsername: json.botUsername || 'WaselnaResolveBot',
+      botUsername: json.botUsername || 'omars_team_waselna_resolve_otp_bot',
       code: json.simulated ? json.code : null,
       message: json.message || '',
     }
@@ -1139,7 +1139,7 @@ export async function requestTelegramLinkOtp({
         needsStart: false,
         simulated: true,
         chatId: `sim-${cleanUsername}`,
-        botUsername: 'WaselnaResolveBot',
+        botUsername: 'omars_team_waselna_resolve_otp_bot',
         code,
         message: '',
       }

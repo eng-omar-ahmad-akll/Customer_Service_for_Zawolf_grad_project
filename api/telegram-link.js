@@ -31,13 +31,13 @@ export default async function handler(req, res) {
         ok: true,
         simulated: true,
         chatId: `sim-${cleanUsername}`,
-        botUsername: 'WaselnaResolveBot',
+        botUsername: 'omars_team_waselna_resolve_otp_bot',
         code,
       })
     }
 
-    // 1. Fetch bot username via getMe
-    let botUsername = ''
+    // 1. Fetch bot username via getMe (with fallback to @omars_team_waselna_resolve_otp_bot)
+    let botUsername = 'omars_team_waselna_resolve_otp_bot'
     try {
       const meRes = await fetch(`https://api.telegram.org/bot${botToken}/getMe`)
       const meJson = await meRes.json()
