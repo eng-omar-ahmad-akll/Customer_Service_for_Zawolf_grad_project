@@ -881,7 +881,7 @@ export async function requestOtpCode({
   purpose = 'two_factor',
   channel = 'email',
   telegramChatId = '',
-  phone = '',
+  telegramUsername = '',
 }) {
   const code = String(Math.floor(100000 + Math.random() * 900000))
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString()
@@ -918,14 +918,18 @@ export async function requestOtpCode({
         purpose,
         channel,
         telegramChatId,
-        phone,
+        telegramUsername,
       }),
     })
-    if (res.ok) {
-      const json = await res.json()
-      simulated = Boolean(json?.simulated)
+    const json = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      throw new Error(json?.error || 'تعذر إرسال رمز التحقق.')
     }
-  } catch {
+    simulated = Boolean(json?.simulated)
+  } catch (err) {
+    if (err instanceof Error && err.message && !err.message.includes('fetch')) {
+      throw err
+    }
     simulated = true
   }
 
@@ -998,7 +1002,8 @@ export async function getUserSecuritySettings(userId) {
     two_factor_enabled: false,
     two_factor_channel: 'email',
     telegram_chat_id: '',
-    phone: '',
+    telegram_username: '',
+    telegram_verified: false,
   }
   if (!userId) return defaults
 
@@ -1006,15 +1011,19 @@ export async function getUserSecuritySettings(userId) {
     try {
       const { data } = await supabase
         .from('users')
-        .select('two_factor_enabled, two_factor_channel, telegram_chat_id, phone')
+        .select(
+          'two_factor_enabled, two_factor_channel, telegram_chat_id, telegram_username, telegram_verified'
+        )
         .eq('id', userId)
         .maybeSingle()
       if (data) {
         return {
           two_factor_enabled: Boolean(data.two_factor_enabled),
-          two_factor_channel: data.two_factor_channel || 'email',
+          two_factor_channel:
+            data.two_factor_channel === 'telegram' ? 'telegram' : 'email',
           telegram_chat_id: data.telegram_chat_id || '',
-          phone: data.phone || '',
+          telegram_username: data.telegram_username || '',
+          telegram_verified: Boolean(data.telegram_verified),
         }
       }
     } catch {
@@ -1026,11 +1035,26 @@ export async function getUserSecuritySettings(userId) {
 }
 
 export async function updateUserSecuritySettings(userId, settings) {
+  const existing = await getUserSecuritySettings(userId)
   const payload = {
     two_factor_enabled: Boolean(settings.two_factor_enabled),
-    two_factor_channel: settings.two_factor_channel || 'email',
-    telegram_chat_id: (settings.telegram_chat_id || '').trim(),
-    phone: (settings.phone || '').trim(),
+    two_factor_channel:
+      settings.two_factor_channel === 'telegram' ? 'telegram' : 'email',
+    telegram_chat_id:
+      settings.telegram_chat_id !== undefined
+        ? String(settings.telegram_chat_id || '').trim()
+        : existing.telegram_chat_id,
+    telegram_username:
+      settings.telegram_username !== undefined
+        ? String(settings.telegram_username || '')
+            .trim()
+            .replace(/^@+/, '')
+            .toLowerCase()
+        : existing.telegram_username,
+    telegram_verified:
+      settings.telegram_verified !== undefined
+        ? Boolean(settings.telegram_verified)
+        : existing.telegram_verified,
   }
 
   demoUserSecurityMap.set(userId, payload)
@@ -1044,6 +1068,126 @@ export async function updateUserSecuritySettings(userId, settings) {
   }
 
   return payload
+}
+
+export async function requestTelegramLinkOtp({
+  userId,
+  email,
+  telegramUsername,
+}) {
+  const cleanUsername = String(telegramUsername || '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase()
+  if (!cleanUsername) {
+    throw new Error('يرجى إدخال اسم مستخدم تليجرام (@username).')
+  }
+
+  try {
+    const res = await fetch('/api/telegram-link', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId,
+        email,
+        telegramUsername: cleanUsername,
+      }),
+    })
+    const json = await res.json().catch(() => ({}))
+
+    if (!res.ok) {
+      throw new Error(json?.error || 'تعذر إرسال كود توثيق تليجرام.')
+    }
+
+    if (json.simulated && json.code) {
+      demoOtpStore.unshift({
+        id: generateUuid(),
+        user_id: userId || null,
+        email: (email || '').trim().toLowerCase(),
+        code: json.code,
+        purpose: 'telegram_link',
+        channel: 'telegram',
+        expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+        used: false,
+      })
+    }
+
+    return {
+      ok: Boolean(json.ok),
+      needsStart: Boolean(json.needsStart),
+      simulated: Boolean(json.simulated),
+      chatId: json.chatId || '',
+      botUsername: json.botUsername || 'WaselnaResolveBot',
+      code: json.simulated ? json.code : null,
+      message: json.message || '',
+    }
+  } catch (err) {
+    if (err instanceof TypeError || err.message?.includes('fetch')) {
+      const code = String(Math.floor(100000 + Math.random() * 900000))
+      demoOtpStore.unshift({
+        id: generateUuid(),
+        user_id: userId || null,
+        email: (email || '').trim().toLowerCase(),
+        code,
+        purpose: 'telegram_link',
+        channel: 'telegram',
+        expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+        used: false,
+      })
+      return {
+        ok: true,
+        needsStart: false,
+        simulated: true,
+        chatId: `sim-${cleanUsername}`,
+        botUsername: 'WaselnaResolveBot',
+        code,
+        message: '',
+      }
+    }
+    throw err
+  }
+}
+
+export async function confirmTelegramLinkVerification({
+  userId,
+  email,
+  code,
+  telegramUsername,
+  chatId,
+  actorName = '',
+  actorRole = 'Customer',
+}) {
+  await verifyOtpCode({
+    userId,
+    email,
+    code,
+    purpose: 'telegram_link',
+  })
+
+  const cleanUsername = String(telegramUsername || '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase()
+
+  const updated = await updateUserSecuritySettings(userId, {
+    telegram_username: cleanUsername,
+    telegram_chat_id: chatId,
+    telegram_verified: true,
+  })
+
+  await createAuditLog({
+    actor_type: actorRole,
+    actor_id: userId || email,
+    event: 'TELEGRAM_LINKED_AND_VERIFIED',
+    before_json: null,
+    after_json: {
+      telegram_username: cleanUsername,
+      telegram_verified: true,
+      actor_name: actorName || email,
+    },
+  })
+
+  return updated
 }
 
 // ---------------------------------------------------------------------------

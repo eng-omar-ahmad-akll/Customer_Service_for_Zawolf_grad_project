@@ -7,14 +7,23 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { email = '', otpCode = '', newPassword = '' } = req.body || {}
-    const cleanEmail = String(email).trim().toLowerCase()
+    const {
+      email = '',
+      telegramUsername = '',
+      otpCode = '',
+      newPassword = '',
+    } = req.body || {}
+    let cleanEmail = String(email).trim().toLowerCase()
+    const cleanTelegramUsername = String(telegramUsername || (cleanEmail.startsWith('@') ? cleanEmail : ''))
+      .trim()
+      .replace(/^@+/, '')
+      .toLowerCase()
     const cleanCode = String(otpCode).trim()
 
-    if (!cleanEmail || !/^\d{6}$/.test(cleanCode) || String(newPassword).length < 6) {
+    if ((!cleanEmail && !cleanTelegramUsername) || !/^\d{6}$/.test(cleanCode) || String(newPassword).length < 6) {
       return res.status(400).json({
         ok: false,
-        error: 'يرجى إدخال البريد الإلكتروني ورمز تحقق من 6 أرقام وكلمة مرور (6 أحرف على الأقل).',
+        error: 'يرجى إدخال البريد الإلكتروني (أو اسم مستخدم تليجرام) ورمز تحقق من 6 أرقام وكلمة مرور (6 أحرف على الأقل).',
       })
     }
 
@@ -37,19 +46,36 @@ export default async function handler(req, res) {
       auth: { persistSession: false, autoRefreshToken: false },
     })
 
+    // Resolve email from telegram_username if user entered @username
+    if (cleanTelegramUsername && (!cleanEmail || !cleanEmail.includes('@'))) {
+      const { data: userByTg } = await supabaseAdmin
+        .from('users')
+        .select('email')
+        .ilike('telegram_username', cleanTelegramUsername)
+        .maybeSingle()
+      if (userByTg?.email) {
+        cleanEmail = userByTg.email.toLowerCase()
+      }
+    }
+
     const nowIso = new Date().toISOString()
 
     // 1. Verify OTP in public.otp_codes
-    const { data: otpRows, error: otpErr } = await supabaseAdmin
+    let otpQuery = supabaseAdmin
       .from('otp_codes')
       .select('*')
-      .eq('email', cleanEmail)
       .eq('code', cleanCode)
       .eq('purpose', 'password_reset')
       .eq('used', false)
       .gt('expires_at', nowIso)
       .order('created_at', { ascending: false })
       .limit(1)
+
+    if (cleanEmail && cleanEmail.includes('@')) {
+      otpQuery = otpQuery.eq('email', cleanEmail)
+    }
+
+    const { data: otpRows, error: otpErr } = await otpQuery
 
     if (otpErr) {
       return res.status(500).json({ ok: false, error: otpErr.message })

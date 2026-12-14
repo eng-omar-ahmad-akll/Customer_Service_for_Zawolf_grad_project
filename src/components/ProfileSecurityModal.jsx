@@ -11,7 +11,8 @@ import {
   Send,
   AlertCircle,
   CheckCircle2,
-  Smartphone,
+  ExternalLink,
+  BadgeCheck,
 } from 'lucide-react'
 import { supabase, isSupabaseConfigured } from '../lib/supabase'
 import {
@@ -19,6 +20,8 @@ import {
   verifyOtpCode,
   getUserSecuritySettings,
   updateUserSecuritySettings,
+  requestTelegramLinkOtp,
+  confirmTelegramLinkVerification,
   createAuditLog,
 } from '../services/resolveApi'
 
@@ -31,16 +34,25 @@ export function ProfileSecurityModal({
   const [activeTab, setActiveTab] = useState('security') // 'security' | 'password' | 'qr'
   const [loadingSettings, setLoadingSettings] = useState(false)
 
-  // 2FA state
+  // Telegram Linking & Verification state
+  const [telegramUsername, setTelegramUsername] = useState('')
+  const [telegramChatId, setTelegramChatId] = useState('')
+  const [telegramVerified, setTelegramVerified] = useState(false)
+  const [botUsername, setBotUsername] = useState('WaselnaResolveBot')
+  const [tgLinkCodeSent, setTgLinkCodeSent] = useState(false)
+  const [tgLinkCode, setTgLinkCode] = useState('')
+  const [tgPendingChatId, setTgPendingChatId] = useState('')
+  const [tgLinking, setTgLinking] = useState(false)
+  const [tgNeedsStart, setTgNeedsStart] = useState(false)
+
+  // 2FA state (Email or Telegram ONLY)
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(false)
   const [channel, setChannel] = useState('email')
-  const [telegramChatId, setTelegramChatId] = useState('')
-  const [phone, setPhone] = useState('')
   const [twoFactorOtpSent, setTwoFactorOtpSent] = useState(false)
   const [twoFactorOtpCode, setTwoFactorOtpCode] = useState('')
   const [saving2fa, setSaving2fa] = useState(false)
 
-  // Password change state
+  // Password change state (Email or Telegram ONLY)
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [pwChannel, setPwChannel] = useState('email')
@@ -66,13 +78,17 @@ export function ProfileSecurityModal({
     setTwoFactorOtpCode('')
     setPwOtpSent(false)
     setPwOtpCode('')
+    setTgLinkCodeSent(false)
+    setTgLinkCode('')
+    setTgNeedsStart(false)
     setLoadingSettings(true)
     getUserSecuritySettings(userId)
       .then((cfg) => {
         setTwoFactorEnabled(cfg.two_factor_enabled)
-        setChannel(cfg.two_factor_channel || 'email')
+        setChannel(cfg.two_factor_channel === 'telegram' ? 'telegram' : 'email')
         setTelegramChatId(cfg.telegram_chat_id || '')
-        setPhone(cfg.phone || '')
+        setTelegramUsername(cfg.telegram_username || '')
+        setTelegramVerified(Boolean(cfg.telegram_verified))
       })
       .finally(() => setLoadingSettings(false))
   }, [isOpen, userId])
@@ -110,8 +126,83 @@ export function ProfileSecurityModal({
     URL.revokeObjectURL(url)
   }
 
+  async function handleSendTelegramLinkCode() {
+    setFeedback(null)
+    setTgNeedsStart(false)
+    setTgLinking(true)
+    try {
+      const res = await requestTelegramLinkOtp({
+        userId,
+        email: userEmail,
+        telegramUsername,
+      })
+      if (res.botUsername) setBotUsername(res.botUsername)
+
+      if (res.needsStart) {
+        setTgNeedsStart(true)
+        setFeedback({
+          type: 'error',
+          text:
+            res.message ||
+            'يرجى فتح البوت على تليجرام والضغط على Start أولاً ثم المحاولة مجدداً.',
+        })
+        return
+      }
+
+      setTgPendingChatId(res.chatId)
+      setTgLinkCodeSent(true)
+      setFeedback({
+        type: 'success',
+        text: res.simulated
+          ? `وضع المحاكاة: كود توثيق تليجرام هو (${res.code}). أدخله أدناه لإتمام الربط.`
+          : 'تم إرسال كود التوثيق إلى حسابك على تليجرام! أدخله أدناه.',
+      })
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message })
+    } finally {
+      setTgLinking(false)
+    }
+  }
+
+  async function handleVerifyTelegramLink(e) {
+    e.preventDefault()
+    setFeedback(null)
+    setTgLinking(true)
+    try {
+      const updated = await confirmTelegramLinkVerification({
+        userId,
+        email: userEmail,
+        code: tgLinkCode,
+        telegramUsername,
+        chatId: tgPendingChatId,
+        actorName: userName,
+        actorRole: userRole,
+      })
+      setTelegramVerified(true)
+      setTelegramChatId(updated.telegram_chat_id)
+      setTelegramUsername(updated.telegram_username)
+      setTgLinkCodeSent(false)
+      setTgLinkCode('')
+      setFeedback({
+        type: 'success',
+        text: `تم توثيق حساب تليجرام (@${updated.telegram_username}) بنجاح!`,
+      })
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message })
+    } finally {
+      setTgLinking(false)
+    }
+  }
+
   async function handleRequest2faOtp() {
     setFeedback(null)
+    if (channel === 'telegram' && !telegramVerified) {
+      setFeedback({
+        type: 'error',
+        text: 'يرجى ربط وتوثيق حساب تليجرام أولاً قبل تفعيل 2FA عبر تليجرام.',
+      })
+      return
+    }
     setSaving2fa(true)
     try {
       const res = await requestOtpCode({
@@ -120,14 +211,14 @@ export function ProfileSecurityModal({
         purpose: 'enable_2fa',
         channel,
         telegramChatId,
-        phone,
+        telegramUsername,
       })
       setTwoFactorOtpSent(true)
       setFeedback({
         type: 'success',
         text: res.simulated
           ? `وضع المحاكاة: رمز التحقق التجريبي هو (${res.code}). أدخله أدناه لتفعيل 2FA.`
-          : `تم إرسال رمز التحقق إلى (${channel === 'telegram' ? 'Telegram' : userEmail}).`,
+          : `تم إرسال رمز التحقق إلى (${channel === 'telegram' ? `Telegram @${telegramUsername}` : userEmail}).`,
       })
     } catch (err) {
       setFeedback({ type: 'error', text: err.message })
@@ -151,7 +242,8 @@ export function ProfileSecurityModal({
         two_factor_enabled: true,
         two_factor_channel: channel,
         telegram_chat_id: telegramChatId,
-        phone,
+        telegram_username: telegramUsername,
+        telegram_verified: telegramVerified,
       })
       await createAuditLog({
         actor_type: userRole,
@@ -185,8 +277,6 @@ export function ProfileSecurityModal({
       await updateUserSecuritySettings(userId, {
         two_factor_enabled: false,
         two_factor_channel: channel,
-        telegram_chat_id: telegramChatId,
-        phone,
       })
       await createAuditLog({
         actor_type: userRole,
@@ -224,6 +314,13 @@ export function ProfileSecurityModal({
       })
       return
     }
+    if (pwChannel === 'telegram' && !telegramVerified) {
+      setFeedback({
+        type: 'error',
+        text: 'يرجى ربط وتوثيق حساب تليجرام أولاً لاستلام الرمز عبر تليجرام.',
+      })
+      return
+    }
     setSavingPw(true)
     try {
       const res = await requestOtpCode({
@@ -232,14 +329,14 @@ export function ProfileSecurityModal({
         purpose: 'password_change',
         channel: pwChannel,
         telegramChatId,
-        phone,
+        telegramUsername,
       })
       setPwOtpSent(true)
       setFeedback({
         type: 'success',
         text: res.simulated
           ? `وضع المحاكاة: رمز تغيير كلمة المرور هو (${res.code}).`
-          : `تم إرسال رمز التحقق لتغيير كلمة المرور عبر ${pwChannel === 'telegram' ? 'Telegram' : 'البريد الإلكتروني'}.`,
+          : `تم إرسال رمز التحقق لتغيير كلمة المرور عبر ${pwChannel === 'telegram' ? 'بوت تليجرام' : 'البريد الإلكتروني (Gmail)'}.`,
       })
     } catch (err) {
       setFeedback({ type: 'error', text: err.message })
@@ -329,7 +426,7 @@ export function ProfileSecurityModal({
             }`}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>المصادقة الثنائية 2FA</span>
+            <span>المصادقة وتليجرام</span>
           </button>
           <button
             type="button"
@@ -383,9 +480,99 @@ export function ProfileSecurityModal({
             </div>
           )}
 
-          {/* TAB 1: 2FA Settings */}
+          {/* TAB 1: Telegram Linking + 2FA Settings */}
           {activeTab === 'security' && (
-            <div className="space-y-4">
+            <div className="space-y-5">
+              {/* Link & Verify Telegram Card */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-bold text-slate-900">
+                      ربط وتوثيق حساب تليجرام (Telegram Handshake)
+                    </h4>
+                    <p className="text-[11px] text-slate-500">
+                      اربط حسابك لاستلام أكواد OTP مباشرة عبر بوت تليجرام
+                    </p>
+                  </div>
+                  {telegramVerified && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-[11px]">
+                      <BadgeCheck className="w-3.5 h-3.5" />
+                      <span>موثّق عبر تليجرام (@{telegramUsername})</span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={telegramUsername}
+                    onChange={(e) => setTelegramUsername(e.target.value)}
+                    placeholder="@username"
+                    className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono text-left"
+                  />
+                  <a
+                    href={`https://t.me/${botUsername}?start=link`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold transition whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>فتح البوت (Start)</span>
+                  </a>
+                  <button
+                    type="button"
+                    disabled={tgLinking || !telegramUsername.trim()}
+                    onClick={handleSendTelegramLinkCode}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold transition whitespace-nowrap"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{tgLinking ? 'جاري الفحص...' : 'إرسال كود التوثيق'}</span>
+                  </button>
+                </div>
+
+                {tgNeedsStart && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-center justify-between gap-2">
+                    <span>اضغط Start في البوت أولاً ثم أعد المحاولة:</span>
+                    <a
+                      href={`https://t.me/${botUsername}?start=link`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-mono font-bold underline text-sky-700"
+                      dir="ltr"
+                    >
+                      t.me/{botUsername}
+                    </a>
+                  </div>
+                )}
+
+                {tgLinkCodeSent && (
+                  <form
+                    onSubmit={handleVerifyTelegramLink}
+                    className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-200"
+                  >
+                    <input
+                      type="text"
+                      required
+                      dir="ltr"
+                      maxLength={6}
+                      value={tgLinkCode}
+                      onChange={(e) => setTgLinkCode(e.target.value)}
+                      placeholder="كود التوثيق (6 أرقام)"
+                      className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono text-center tracking-widest"
+                    />
+                    <button
+                      type="submit"
+                      disabled={tgLinking}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold transition"
+                    >
+                      {tgLinking ? 'جاري التوثيق...' : 'تأكيد التوثيق'}
+                    </button>
+                  </form>
+                )}
+              </div>
+
+              {/* 2FA Status & Channel */}
               <div className="flex items-center justify-between p-4 rounded-xl bg-slate-50 border border-slate-200">
                 <div>
                   <span className="font-bold text-slate-900 block">
@@ -410,56 +597,23 @@ export function ProfileSecurityModal({
                 </span>
               </div>
 
-              <div className="space-y-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    قناة استلام رمز التحقق (OTP Channel)
-                  </label>
-                  <select
-                    value={channel}
-                    onChange={(e) => setChannel(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
-                  >
-                    <option value="email">البريد الإلكتروني ({userEmail})</option>
-                    <option value="telegram">تليجرام (Telegram Bot)</option>
-                    <option value="sms">رسالة نصية (SMS)</option>
-                  </select>
-                </div>
-
-                {channel === 'telegram' && (
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
-                      معرف محادثة تليجرام (Telegram Chat ID)
-                    </label>
-                    <input
-                      type="text"
-                      dir="ltr"
-                      value={telegramChatId}
-                      onChange={(e) => setTelegramChatId(e.target.value)}
-                      placeholder="123456789"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-left"
-                    />
-                  </div>
-                )}
-
-                {channel === 'sms' && (
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
-                      رقم الهاتف
-                    </label>
-                    <div className="relative">
-                      <Smartphone className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        dir="ltr"
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder="01012345678"
-                        className="w-full ps-9 pe-3 py-2 rounded-xl border border-slate-300 font-mono text-left"
-                      />
-                    </div>
-                  </div>
-                )}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  قناة استلام رمز التحقق (OTP Channel)
+                </label>
+                <select
+                  value={channel}
+                  onChange={(e) => setChannel(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
+                >
+                  <option value="email">البريد الإلكتروني (Gmail: {userEmail})</option>
+                  <option value="telegram" disabled={!telegramVerified}>
+                    بوت تليجرام (Telegram Bot){' '}
+                    {telegramVerified
+                      ? `— @${telegramUsername}`
+                      : '— يتطلب التوثيق أعلاه'}
+                  </option>
+                </select>
               </div>
 
               {twoFactorEnabled ? (
@@ -482,7 +636,10 @@ export function ProfileSecurityModal({
                   <span>{saving2fa ? 'جاري الإرسال...' : 'إرسال رمز اختبار وتفعيل 2FA'}</span>
                 </button>
               ) : (
-                <form onSubmit={handleConfirmEnable2fa} className="space-y-3 pt-2 border-t border-slate-100">
+                <form
+                  onSubmit={handleConfirmEnable2fa}
+                  className="space-y-3 pt-2 border-t border-slate-100"
+                >
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
                       أدخل رمز التحقق المكون من 6 أرقام
@@ -548,8 +705,13 @@ export function ProfileSecurityModal({
                   onChange={(e) => setPwChannel(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
                 >
-                  <option value="email">البريد الإلكتروني ({userEmail})</option>
-                  <option value="telegram">تليجرام (Telegram Bot)</option>
+                  <option value="email">البريد الإلكتروني (Gmail: {userEmail})</option>
+                  <option value="telegram" disabled={!telegramVerified}>
+                    بوت تليجرام (Telegram Bot){' '}
+                    {telegramVerified
+                      ? `— @${telegramUsername}`
+                      : '— يتطلب التوثيق أولاً'}
+                  </option>
                 </select>
               </div>
 
@@ -564,7 +726,10 @@ export function ProfileSecurityModal({
                   <span>{savingPw ? 'جاري الإرسال...' : 'إرسال رمز التحقق OTP'}</span>
                 </button>
               ) : (
-                <form onSubmit={handleConfirmPasswordChange} className="space-y-3 pt-2 border-t border-slate-100">
+                <form
+                  onSubmit={handleConfirmPasswordChange}
+                  className="space-y-3 pt-2 border-t border-slate-100"
+                >
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
                       رمز التحقق (6 أرقام)

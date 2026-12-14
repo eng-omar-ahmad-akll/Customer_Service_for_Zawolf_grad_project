@@ -67,9 +67,10 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
   const [otpCode, setOtpCode] = useState('')
   const [pending2faUser, setPending2faUser] = useState(null)
   const [pending2faRole, setPending2faRole] = useState('Customer')
+  const [pending2faSettings, setPending2faSettings] = useState(null)
   const [forgotOtpSent, setForgotOtpSent] = useState(false)
   const [forgotChannel, setForgotChannel] = useState('email')
-  const [forgotTelegramChatId, setForgotTelegramChatId] = useState('')
+  const [forgotIdentifier, setForgotIdentifier] = useState('')
   const [newResetPassword, setNewResetPassword] = useState('')
 
   if (!isOpen) return null
@@ -108,22 +109,27 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
         // Check if 2FA is enabled for this user
         const secCfg = await getUserSecuritySettings(data.user.id)
         if (secCfg.two_factor_enabled) {
+          const active2faChannel =
+            secCfg.two_factor_channel === 'telegram' && secCfg.telegram_verified
+              ? 'telegram'
+              : 'email'
           const otpRes = await requestOtpCode({
             userId: data.user.id,
             email: data.user.email,
             purpose: 'two_factor',
-            channel: secCfg.two_factor_channel || 'email',
+            channel: active2faChannel,
             telegramChatId: secCfg.telegram_chat_id || '',
-            phone: secCfg.phone || '',
+            telegramUsername: secCfg.telegram_username || '',
           })
           setPending2faUser(enrichedUser)
           setPending2faRole(resolved.role)
+          setPending2faSettings(secCfg)
           setOtpCode('')
           setMode('2fa')
           setSuccessMsg(
             otpRes.simulated
               ? `المصادقة الثنائية مفعلة (وضع المحاكاة): رمز التحقق هو (${otpRes.code}).`
-              : `تم إرسال رمز التحقق الثنائي إلى (${secCfg.two_factor_channel === 'telegram' ? 'Telegram' : data.user.email}).`
+              : `تم إرسال رمز التحقق الثنائي إلى (${active2faChannel === 'telegram' ? `Telegram @${secCfg.telegram_username}` : data.user.email}).`
           )
           return
         }
@@ -143,18 +149,23 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
         setMode('login')
         onClose()
       } else if (mode === 'forgot') {
+        const rawIdent = forgotIdentifier.trim()
+        const isTgUsername = rawIdent.startsWith('@')
+        const emailVal = !isTgUsername && rawIdent.includes('@') ? rawIdent : ''
+        const tgVal = isTgUsername ? rawIdent : ''
+
         if (!forgotOtpSent) {
           const otpRes = await requestOtpCode({
-            email: email.trim(),
+            email: emailVal,
+            telegramUsername: tgVal,
             purpose: 'password_reset',
             channel: forgotChannel,
-            telegramChatId: forgotTelegramChatId,
           })
           setForgotOtpSent(true)
           setSuccessMsg(
             otpRes.simulated
               ? `وضع المحاكاة: رمز استعادة كلمة المرور هو (${otpRes.code}).`
-              : `تم إرسال رمز استعادة كلمة المرور عبر ${forgotChannel === 'telegram' ? 'Telegram' : `البريد (${email.trim()})`}.`
+              : `تم إرسال رمز استعادة كلمة المرور عبر ${forgotChannel === 'telegram' ? 'بوت تليجرام (Telegram Bot)' : 'البريد الإلكتروني (Gmail)'}.`
           )
         } else {
           if (newResetPassword.length < 6) {
@@ -164,7 +175,8 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              email: email.trim(),
+              email: emailVal || rawIdent,
+              telegramUsername: tgVal,
               otpCode: otpCode.trim(),
               newPassword: newResetPassword,
             }),
@@ -172,9 +184,8 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
           const json = await res.json().catch(() => ({}))
           if (!res.ok) {
             if (json?.simulated) {
-              // Local dev fallback when SUPABASE_SERVICE_ROLE_KEY is not present
               await verifyOtpCode({
-                email: email.trim(),
+                email: emailVal,
                 code: otpCode,
                 purpose: 'password_reset',
               })
@@ -186,11 +197,11 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
           }
           await createAuditLog({
             actor_type: 'System',
-            actor_id: email.trim(),
+            actor_id: rawIdent,
             event: 'PASSWORD_RESET_VIA_CUSTOM_OTP',
             before_json: null,
             after_json: {
-              email: email.trim(),
+              identifier: rawIdent,
               channel: forgotChannel,
               verified: true,
             },
@@ -336,70 +347,100 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
           )}
 
           {mode === '2fa' ? (
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-1">
-                رمز التحقق الثنائي (6 أرقام)
-              </label>
-              <input
-                type="text"
-                required
-                dir="ltr"
-                maxLength={6}
-                value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value)}
-                placeholder="123456"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-center text-lg tracking-widest focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
+            <div className="space-y-3">
+              <div>
+                <label className="block text-sm font-semibold text-slate-700 mb-1">
+                  رمز التحقق الثنائي (6 أرقام)
+                </label>
+                <input
+                  type="text"
+                  required
+                  dir="ltr"
+                  maxLength={6}
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value)}
+                  placeholder="123456"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-center text-lg tracking-widest focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setErrorMsg('')
+                    const res = await requestOtpCode({
+                      userId: pending2faUser?.id,
+                      email: pending2faUser?.email,
+                      purpose: 'two_factor',
+                      channel: 'email',
+                    })
+                    setSuccessMsg(
+                      res.simulated
+                        ? `وضع المحاكاة: رمز التحقق هو (${res.code}).`
+                        : `تم إعادة إرسال الرمز إلى بريدك (${pending2faUser?.email}).`
+                    )
+                  }}
+                  className="font-semibold text-indigo-600 hover:text-indigo-700"
+                >
+                  إرسال الرمز عبر Gmail
+                </button>
+                {pending2faSettings?.telegram_verified && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setErrorMsg('')
+                      const res = await requestOtpCode({
+                        userId: pending2faUser?.id,
+                        email: pending2faUser?.email,
+                        purpose: 'two_factor',
+                        channel: 'telegram',
+                        telegramChatId: pending2faSettings.telegram_chat_id,
+                        telegramUsername: pending2faSettings.telegram_username,
+                      })
+                      setSuccessMsg(
+                        res.simulated
+                          ? `وضع المحاكاة: رمز التحقق هو (${res.code}).`
+                          : `تم إرسال الرمز عبر بوت تليجرام (@${pending2faSettings.telegram_username}).`
+                      )
+                    }}
+                    className="font-semibold text-sky-600 hover:text-sky-700"
+                  >
+                    إرسال الرمز عبر Telegram Bot
+                  </button>
+                )}
+              </div>
             </div>
           ) : mode === 'forgot' ? (
             <>
               <div>
                 <label className="block text-sm font-semibold text-slate-700 mb-1">
-                  البريد الإلكتروني
+                  البريد الإلكتروني أو اسم مستخدم تليجرام (@username)
                 </label>
                 <input
-                  type="email"
+                  type="text"
                   required
                   dir="ltr"
                   disabled={forgotOtpSent}
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="name@company.com"
+                  value={forgotIdentifier}
+                  onChange={(e) => setForgotIdentifier(e.target.value)}
+                  placeholder="name@company.com أو @username"
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-left disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
               {!forgotOtpSent && (
-                <>
-                  <div>
-                    <label className="block text-sm font-semibold text-slate-700 mb-1">
-                      قناة إرسال رمز التحقق
-                    </label>
-                    <select
-                      value={forgotChannel}
-                      onChange={(e) => setForgotChannel(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    >
-                      <option value="email">البريد الإلكتروني (Gmail SMTP)</option>
-                      <option value="telegram">تليجرام (Telegram Bot)</option>
-                    </select>
-                  </div>
-                  {forgotChannel === 'telegram' && (
-                    <div>
-                      <label className="block text-sm font-semibold text-slate-700 mb-1">
-                        معرف محادثة تليجرام (Telegram Chat ID)
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        dir="ltr"
-                        value={forgotTelegramChatId}
-                        onChange={(e) => setForgotTelegramChatId(e.target.value)}
-                        placeholder="123456789"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-sm text-left focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                      />
-                    </div>
-                  )}
-                </>
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1">
+                    قناة إرسال رمز التحقق
+                  </label>
+                  <select
+                    value={forgotChannel}
+                    onChange={(e) => setForgotChannel(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="email">البريد الإلكتروني (Gmail)</option>
+                    <option value="telegram">بوت تليجرام (Telegram Bot)</option>
+                  </select>
+                </div>
               )}
               {forgotOtpSent && (
                 <>

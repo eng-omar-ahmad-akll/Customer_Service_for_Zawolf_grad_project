@@ -1,10 +1,51 @@
 import nodemailer from 'nodemailer'
+import { createClient } from '@supabase/supabase-js'
 
 const PURPOSE_LABELS = {
   two_factor: 'التحقق الثنائي لتسجيل الدخول (2FA)',
   password_change: 'تغيير كلمة المرور',
   password_reset: 'إعادة تعيين كلمة المرور',
   enable_2fa: 'تفعيل المصادقة الثنائية (2FA)',
+  telegram_link: 'ربط وتوثيق حساب تليجرام',
+}
+
+async function lookupTelegramChatId({ email, telegramUsername }) {
+  const supabaseUrl = (
+    process.env.SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    ''
+  ).trim()
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+  if (!supabaseUrl || !serviceKey) return null
+
+  const supabaseAdmin = createClient(supabaseUrl, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  })
+
+  if (telegramUsername) {
+    const cleanUname = String(telegramUsername).trim().replace(/^@+/, '').toLowerCase()
+    const { data } = await supabaseAdmin
+      .from('users')
+      .select('telegram_chat_id, telegram_verified')
+      .ilike('telegram_username', cleanUname)
+      .maybeSingle()
+    if (data?.telegram_verified && data?.telegram_chat_id) {
+      return String(data.telegram_chat_id)
+    }
+  }
+
+  if (email) {
+    const { data } = await supabaseAdmin
+      .from('users')
+      .select('telegram_chat_id, telegram_verified')
+      .ilike('email', String(email).trim())
+      .maybeSingle()
+    if (data?.telegram_verified && data?.telegram_chat_id) {
+      return String(data.telegram_chat_id)
+    }
+  }
+
+  return null
 }
 
 export default async function handler(req, res) {
@@ -20,7 +61,7 @@ export default async function handler(req, res) {
       purpose = 'two_factor',
       channel = 'email',
       telegramChatId = '',
-      phone = '',
+      telegramUsername = '',
     } = req.body || {}
 
     if (!code || String(code).length !== 6) {
@@ -29,12 +70,19 @@ export default async function handler(req, res) {
         .json({ ok: false, error: 'Invalid 6-digit OTP code' })
     }
 
+    if (channel !== 'email' && channel !== 'telegram') {
+      return res.status(400).json({
+        ok: false,
+        error: 'Unsupported channel. Only email and telegram are supported.',
+      })
+    }
+
     const purposeText = PURPOSE_LABELS[purpose] || 'التحقق الأمني'
 
     // 1. Email delivery via Gmail SMTP (nodemailer)
     if (channel === 'email') {
-      const smtpUser = process.env.SMTP_USER
-      const smtpPass = process.env.SMTP_PASS
+      const smtpUser = (process.env.SMTP_USER || '').trim()
+      const smtpPass = (process.env.SMTP_PASS || '').trim()
 
       if (!smtpUser || !smtpPass) {
         return res.status(200).json({
@@ -85,60 +133,61 @@ export default async function handler(req, res) {
     }
 
     // 2. Telegram Bot delivery
-    if (channel === 'telegram') {
-      const botToken = process.env.TELEGRAM_BOT_TOKEN
+    const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim()
+    let resolvedChatId = String(telegramChatId || '').trim()
 
-      if (!botToken || !telegramChatId) {
-        return res.status(200).json({
-          ok: true,
-          simulated: true,
-          channel: 'telegram',
-          message:
-            'TELEGRAM_BOT_TOKEN or chat ID not configured; OTP stored for demo verification.',
-        })
-      }
-
-      const text = [
-        `🔐 *وصلنا Resolve — رمز التحقق الأمني*`,
-        `الغرض: ${purposeText}`,
-        `الرمز: \`${code}\``,
-        `صالح لمدة 10 دقائق. لا تشاركه مع أي شخص.`,
-      ].join('\n')
-
-      const tgRes = await fetch(
-        `https://api.telegram.org/bot${botToken}/sendMessage`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: telegramChatId,
-            text,
-            parse_mode: 'Markdown',
-          }),
-        }
-      )
-
-      if (!tgRes.ok) {
-        const errBody = await tgRes.text()
-        return res.status(502).json({
-          ok: false,
-          error: `Telegram API error: ${errBody}`,
-        })
-      }
-
-      return res
-        .status(200)
-        .json({ ok: true, simulated: false, channel: 'telegram' })
+    if (!resolvedChatId) {
+      resolvedChatId =
+        (await lookupTelegramChatId({ email, telegramUsername })) || ''
     }
 
-    // 3. SMS / fallback channel (simulated unless external SMS gateway is wired)
-    return res.status(200).json({
-      ok: true,
-      simulated: true,
-      channel,
-      phone: phone || null,
-      message: 'OTP generated and stored for verification.',
-    })
+    if (!botToken) {
+      return res.status(200).json({
+        ok: true,
+        simulated: true,
+        channel: 'telegram',
+        message: 'TELEGRAM_BOT_TOKEN not configured; OTP stored for demo verification.',
+      })
+    }
+
+    if (!resolvedChatId) {
+      return res.status(400).json({
+        ok: false,
+        error: 'حساب تليجرام غير موثق بعد. يرجى ربط وتوثيق @username أولاً.',
+      })
+    }
+
+    const text = [
+      `🔐 *وصلنا Resolve — رمز التحقق الأمني*`,
+      `الغرض: ${purposeText}`,
+      `الرمز: \`${code}\``,
+      `صالح لمدة 10 دقائق. لا تشاركه مع أي شخص.`,
+    ].join('\n')
+
+    const tgRes = await fetch(
+      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: resolvedChatId,
+          text,
+          parse_mode: 'Markdown',
+        }),
+      }
+    )
+
+    if (!tgRes.ok) {
+      const errBody = await tgRes.text()
+      return res.status(502).json({
+        ok: false,
+        error: `Telegram API error: ${errBody}`,
+      })
+    }
+
+    return res
+      .status(200)
+      .json({ ok: true, simulated: false, channel: 'telegram' })
   } catch (err) {
     console.error('send-otp error:', err)
     return res.status(500).json({ ok: false, error: 'Internal Server Error' })
