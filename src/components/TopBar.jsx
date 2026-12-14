@@ -7,6 +7,7 @@ import {
   LogIn,
   LogOut,
   Database,
+  KeyRound,
 } from 'lucide-react'
 import { isSupabaseConfigured } from '../lib/supabase'
 import { WaselnaLogo } from './WaselnaLogo'
@@ -43,6 +44,7 @@ export function TopBar({
   onSelectRole,
   authUser,
   onOpenAuth,
+  onOpenProfileSecurity,
   onSignOut,
   onRefresh,
   refreshing,
@@ -149,6 +151,15 @@ export function TopBar({
                   {authUser.user_metadata?.role || activeRole}
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={onOpenProfileSecurity}
+                className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition"
+                title="الأمان والملف الشخصي"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">الأمان والملف الشخصي</span>
+              </button>
               <button
                 type="button"
                 onClick={onSignOut}

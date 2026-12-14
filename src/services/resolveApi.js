@@ -867,3 +867,333 @@ export async function deleteCustomerTicket(
 
   return { deleted: true, ticketId }
 }
+
+// ---------------------------------------------------------------------------
+// OTP, 2FA, Password Reset & Security Settings
+// ---------------------------------------------------------------------------
+
+const demoOtpStore = []
+const demoUserSecurityMap = new Map()
+
+export async function requestOtpCode({
+  userId = null,
+  email = '',
+  purpose = 'two_factor',
+  channel = 'email',
+  telegramChatId = '',
+  phone = '',
+}) {
+  const code = String(Math.floor(100000 + Math.random() * 900000))
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString()
+
+  const record = {
+    id: generateUuid(),
+    user_id: userId || null,
+    email: (email || '').trim().toLowerCase(),
+    code,
+    purpose,
+    channel,
+    expires_at: expiresAt,
+    used: false,
+  }
+
+  demoOtpStore.unshift(record)
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      await supabase.from('otp_codes').insert(record)
+    } catch {
+      // Fallback to in-memory store if otp_codes table is not yet provisioned
+    }
+  }
+
+  let simulated = true
+  try {
+    const res = await fetch('/api/send-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: record.email,
+        code,
+        purpose,
+        channel,
+        telegramChatId,
+        phone,
+      }),
+    })
+    if (res.ok) {
+      const json = await res.json()
+      simulated = Boolean(json?.simulated)
+    }
+  } catch {
+    simulated = true
+  }
+
+  return { ok: true, simulated, code: simulated ? code : null, channel }
+}
+
+export async function verifyOtpCode({
+  userId = null,
+  email = '',
+  code,
+  purpose = 'two_factor',
+}) {
+  const cleanCode = String(code || '').trim()
+  const cleanEmail = (email || '').trim().toLowerCase()
+  const nowIso = new Date().toISOString()
+
+  if (!/^\d{6}$/.test(cleanCode)) {
+    throw new Error('يرجى إدخال رمز تحقق مكون من 6 أرقام.')
+  }
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      let query = supabase
+        .from('otp_codes')
+        .select('*')
+        .eq('code', cleanCode)
+        .eq('purpose', purpose)
+        .eq('used', false)
+        .gt('expires_at', nowIso)
+        .order('created_at', { ascending: false })
+        .limit(1)
+
+      if (userId) query = query.eq('user_id', userId)
+      else if (cleanEmail) query = query.eq('email', cleanEmail)
+
+      const { data } = await query
+      if (data && data.length > 0) {
+        await supabase
+          .from('otp_codes')
+          .update({ used: true })
+          .eq('id', data[0].id)
+        return { valid: true }
+      }
+    } catch {
+      // Fall through to demoOtpStore check
+    }
+  }
+
+  const localMatch = demoOtpStore.find(
+    (item) =>
+      !item.used &&
+      item.code === cleanCode &&
+      item.purpose === purpose &&
+      item.expires_at > nowIso &&
+      ((userId && item.user_id === userId) ||
+        (cleanEmail && item.email === cleanEmail) ||
+        (!userId && !cleanEmail))
+  )
+
+  if (!localMatch) {
+    throw new Error('رمز التحقق غير صحيح أو منتهي الصلاحية.')
+  }
+
+  localMatch.used = true
+  return { valid: true }
+}
+
+export async function getUserSecuritySettings(userId) {
+  const defaults = {
+    two_factor_enabled: false,
+    two_factor_channel: 'email',
+    telegram_chat_id: '',
+    phone: '',
+  }
+  if (!userId) return defaults
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data } = await supabase
+        .from('users')
+        .select('two_factor_enabled, two_factor_channel, telegram_chat_id, phone')
+        .eq('id', userId)
+        .maybeSingle()
+      if (data) {
+        return {
+          two_factor_enabled: Boolean(data.two_factor_enabled),
+          two_factor_channel: data.two_factor_channel || 'email',
+          telegram_chat_id: data.telegram_chat_id || '',
+          phone: data.phone || '',
+        }
+      }
+    } catch {
+      // Fallback
+    }
+  }
+
+  return demoUserSecurityMap.get(userId) || defaults
+}
+
+export async function updateUserSecuritySettings(userId, settings) {
+  const payload = {
+    two_factor_enabled: Boolean(settings.two_factor_enabled),
+    two_factor_channel: settings.two_factor_channel || 'email',
+    telegram_chat_id: (settings.telegram_chat_id || '').trim(),
+    phone: (settings.phone || '').trim(),
+  }
+
+  demoUserSecurityMap.set(userId, payload)
+
+  if (isSupabaseConfigured && supabase && userId) {
+    try {
+      await supabase.from('users').update(payload).eq('id', userId)
+    } catch {
+      // Best-effort sync
+    }
+  }
+
+  return payload
+}
+
+// ---------------------------------------------------------------------------
+// Customer Direct Escalation (Report Ticket to Supervisor)
+// ---------------------------------------------------------------------------
+
+export async function reportCustomerTicket(
+  ticketId,
+  reportReason,
+  actorName = 'Customer',
+  ticketSnapshot = {}
+) {
+  const lenCheck = validatePayloadLength(reportReason, 1000)
+  if (!lenCheck.valid) {
+    throw new Error(lenCheck.reason)
+  }
+
+  const threat = detectSecurityThreats(reportReason)
+  if (!threat.safe) {
+    await createAuditLog({
+      actor_type: 'System',
+      actor_id: actorName,
+      event: threat.eventType,
+      before_json: null,
+      after_json: {
+        severity: 'HIGH',
+        threat_category: threat.primaryCategory,
+        sanitized_snippet: threat.sanitizedSnippet,
+      },
+    })
+    throw new Error(threat.warningMessage)
+  }
+
+  const cleanReason = sanitizeInput(reportReason).sanitized
+  const reportedAt = new Date().toISOString()
+
+  if (!isSupabaseConfigured) {
+    const target = demoState.tickets.find((t) => t.id === ticketId)
+    if (target) {
+      target.is_reported = true
+      target.report_reason = cleanReason
+      target.reported_at = reportedAt
+      target.status = 'Escalated'
+    }
+    await createAuditLog({
+      actor_type: 'Customer',
+      actor_id: actorName,
+      event: 'TICKET_REPORTED_TO_SUPERVISOR',
+      before_json: { status: ticketSnapshot?.status || null },
+      after_json: {
+        ticket_id: ticketId,
+        order_id: ticketSnapshot?.order_id || null,
+        is_reported: true,
+        report_reason: cleanReason,
+        reported_at: reportedAt,
+        status: 'Escalated',
+        actor_name: actorName,
+      },
+    })
+    return { ticketId, status: 'Escalated', report_reason: cleanReason }
+  }
+
+  const { error: statusErr } = await supabase
+    .from('tickets')
+    .update({ status: 'Escalated' })
+    .eq('id', ticketId)
+
+  if (statusErr) throw mapDatabaseError(statusErr)
+
+  // Best-effort update of escalation columns if present in schema
+  await supabase
+    .from('tickets')
+    .update({
+      is_reported: true,
+      report_reason: cleanReason,
+      reported_at: reportedAt,
+    })
+    .eq('id', ticketId)
+
+  await createAuditLog({
+    actor_type: 'Customer',
+    actor_id: actorName,
+    event: 'TICKET_REPORTED_TO_SUPERVISOR',
+    before_json: { status: ticketSnapshot?.status || null },
+    after_json: {
+      ticket_id: ticketId,
+      order_id: ticketSnapshot?.order_id || null,
+      is_reported: true,
+      report_reason: cleanReason,
+      reported_at: reportedAt,
+      status: 'Escalated',
+      actor_name: actorName,
+    },
+  })
+
+  return { ticketId, status: 'Escalated', report_reason: cleanReason }
+}
+
+export async function resolveReportedTicketBySupervisor({
+  ticket,
+  decision, // 'Resolved' | 'Closed'
+  note = '',
+  supervisorId,
+}) {
+  const previousStatus = ticket.status
+  const cleanNote = sanitizeInput(note).sanitized
+
+  if (!isSupabaseConfigured) {
+    const target = demoState.tickets.find((t) => t.id === ticket.id)
+    if (target) {
+      target.status = decision
+      target.is_reported = false
+    }
+    await createAuditLog({
+      actor_type: 'Supervisor',
+      actor_id: supervisorId,
+      event: 'SUPERVISOR_ESCALATION_OVERRIDE',
+      before_json: { status: previousStatus, report_reason: ticket.report_reason || null },
+      after_json: {
+        ticket_id: ticket.id,
+        status: decision,
+        override_note: cleanNote || null,
+      },
+    })
+    return { status: decision }
+  }
+
+  const { error: ticketErr } = await supabase
+    .from('tickets')
+    .update({ status: decision })
+    .eq('id', ticket.id)
+
+  if (ticketErr) throw mapDatabaseError(ticketErr)
+
+  await supabase
+    .from('tickets')
+    .update({ is_reported: false })
+    .eq('id', ticket.id)
+
+  await createAuditLog({
+    actor_type: 'Supervisor',
+    actor_id: supervisorId,
+    event: 'SUPERVISOR_ESCALATION_OVERRIDE',
+    before_json: { status: previousStatus, report_reason: ticket.report_reason || null },
+    after_json: {
+      ticket_id: ticket.id,
+      status: decision,
+      override_note: cleanNote || null,
+    },
+  })
+
+  return { status: decision }
+}

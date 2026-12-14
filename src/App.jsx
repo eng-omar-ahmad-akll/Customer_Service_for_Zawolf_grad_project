@@ -5,6 +5,7 @@ import { fetchAllHubData, createAuditLog } from './services/resolveApi'
 import { authorizeRoleAccess } from './security/securityGuard'
 import { TopBar } from './components/TopBar'
 import { AuthModal } from './components/AuthModal'
+import { ProfileSecurityModal } from './components/ProfileSecurityModal'
 import { CustomerPortal } from './components/CustomerPortal'
 import { SupportAgentView } from './components/SupportAgentView'
 import { SupervisorView } from './components/SupervisorView'
@@ -14,6 +15,7 @@ export function App() {
   const [activeRole, setActiveRole] = useState('Customer')
   const [authUser, setAuthUser] = useState(null)
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false)
+  const [isProfileSecurityOpen, setIsProfileSecurityOpen] = useState(false)
 
   const [hubData, setHubData] = useState({
     users: [],
@@ -199,6 +201,7 @@ export function App() {
         onSelectRole={handleSelectRole}
         authUser={authUser}
         onOpenAuth={() => setIsAuthModalOpen(true)}
+        onOpenProfileSecurity={() => setIsProfileSecurityOpen(true)}
         onSignOut={handleSignOut}
         onRefresh={() => loadData(true)}
         refreshing={refreshing}
@@ -266,6 +269,13 @@ export function App() {
           }
           loadData(true)
         }}
+      />
+
+      <ProfileSecurityModal
+        isOpen={isProfileSecurityOpen}
+        onClose={() => setIsProfileSecurityOpen(false)}
+        authUser={authUser}
+        activeRole={effectiveRole}
       />
     </div>
   )

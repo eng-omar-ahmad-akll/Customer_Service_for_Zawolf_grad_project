@@ -11,11 +11,13 @@ import {
   Trash2,
   Save,
   X,
+  Flag,
 } from 'lucide-react'
 import {
   submitCustomerTicket,
   updateCustomerTicket,
   deleteCustomerTicket,
+  reportCustomerTicket,
   mapDatabaseError,
 } from '../services/resolveApi'
 import {
@@ -66,6 +68,11 @@ export function CustomerPortal({
   const [confirmDeleteId, setConfirmDeleteId] = useState(null)
   const [deletingId, setDeletingId] = useState(null)
   const [ticketActionFeedback, setTicketActionFeedback] = useState(null)
+
+  // Direct escalation (Report Ticket) state
+  const [reportingTicketId, setReportingTicketId] = useState(null)
+  const [reportReason, setReportReason] = useState('')
+  const [submittingReport, setSubmittingReport] = useState(false)
 
   const customerTickets = useMemo(() => {
     return tickets.filter((t) => !customerId || t.customer_id === customerId)
@@ -179,6 +186,35 @@ export function CustomerPortal({
       })
     } finally {
       setDeletingId(null)
+    }
+  }
+
+  async function handleSubmitReport(e, ticket) {
+    e.preventDefault()
+    if (!reportReason.trim()) return
+    setSubmittingReport(true)
+    setTicketActionFeedback(null)
+    try {
+      await reportCustomerTicket(ticket.id, reportReason, actorName, {
+        status: ticket.status,
+        order_id: ticket.order_id,
+      })
+      setReportingTicketId(null)
+      setReportReason('')
+      setTicketActionFeedback({
+        type: 'success',
+        ticketId: ticket.id,
+        text: 'تم تصعيد التذكرة مباشرة إلى المشرف للمراجعة.',
+      })
+      await onDataChanged?.()
+    } catch (err) {
+      setTicketActionFeedback({
+        type: 'error',
+        ticketId: ticket.id,
+        text: mapDatabaseError(err).message,
+      })
+    } finally {
+      setSubmittingReport(false)
     }
   }
 
@@ -332,9 +368,13 @@ export function CustomerPortal({
               const canEdit = ['new', 'waiting for information', 'pending_info', 'in progress', 'in_progress'].includes(
                 normalizedStatus
               )
+              const canReport =
+                ['resolved', 'closed', 'rejected'].includes(normalizedStatus) &&
+                !ticket.is_reported
               const isEditing = editingTicketId === ticket.id
               const isConfirmingDelete = confirmDeleteId === ticket.id
               const isDeleting = deletingId === ticket.id
+              const isReporting = reportingTicketId === ticket.id
 
               return (
                 <div
@@ -365,6 +405,22 @@ export function CustomerPortal({
                       >
                         <Pencil className="w-3 h-3" />
                         <span>تعديل التذكرة</span>
+                      </button>
+                    )}
+                    {canReport && !isReporting && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingTicketId(null)
+                          setConfirmDeleteId(null)
+                          setTicketActionFeedback(null)
+                          setReportingTicketId(ticket.id)
+                          setReportReason('')
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition"
+                      >
+                        <Flag className="w-3 h-3" />
+                        <span>تصعيد / إبلاغ المشرف</span>
                       </button>
                     )}
                     {!isConfirmingDelete && (
@@ -481,6 +537,54 @@ export function CustomerPortal({
                         </button>
                       </div>
                     </form>
+                  )}
+
+                  {/* Inline Report / Escalation Form */}
+                  {isReporting && (
+                    <form
+                      onSubmit={(e) => handleSubmitReport(e, ticket)}
+                      className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2.5"
+                    >
+                      <label className="block text-xs font-bold text-amber-900">
+                        سبب التصعيد المباشر للمشرف:
+                      </label>
+                      <textarea
+                        rows={2}
+                        required
+                        value={reportReason}
+                        onChange={(e) => setReportReason(e.target.value)}
+                        placeholder="مثال: تم رفض الاسترداد رغم تأخر الشحنة..."
+                        className="w-full px-3 py-2 rounded-lg border border-amber-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={submittingReport || !reportReason.trim()}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold transition"
+                        >
+                          <Flag className="w-3.5 h-3.5" />
+                          <span>{submittingReport ? 'جاري التصعيد...' : 'إرسال للمشرف'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submittingReport}
+                          onClick={() => setReportingTicketId(null)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-bold transition"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>إلغاء</span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {ticket.is_reported && (
+                    <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs">
+                      <Flag className="w-4 h-4 shrink-0" />
+                      <span>
+                        تم تصعيد التذكرة للمشرف: <strong>{ticket.report_reason || 'قيد المراجعة'}</strong>
+                      </span>
+                    </div>
                   )}
 
                   {hasMissingOrderId && (

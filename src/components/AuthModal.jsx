@@ -1,7 +1,13 @@
 import { useState } from 'react'
-import { X, LogIn, UserPlus, AlertCircle, CheckCircle2 } from 'lucide-react'
+import { X, LogIn, UserPlus, AlertCircle, CheckCircle2, ShieldCheck, KeyRound } from 'lucide-react'
 import { supabase, isSupabaseConfigured } from '../lib/supabase'
 import { WaselnaLogo } from './WaselnaLogo'
+import {
+  getUserSecuritySettings,
+  requestOtpCode,
+  verifyOtpCode,
+  createAuditLog,
+} from '../services/resolveApi'
 
 function mapAuthErrorToArabic(err) {
   const msg = (err?.message || '').toLowerCase()
@@ -48,7 +54,7 @@ async function resolveUserRoleAndName(user) {
 }
 
 export function AuthModal({ isOpen, onClose, onAuthSuccess }) {
-  const [mode, setMode] = useState('login') // 'login' | 'signup'
+  const [mode, setMode] = useState('login') // 'login' | 'signup' | 'forgot' | '2fa'
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [name, setName] = useState('')
@@ -56,6 +62,13 @@ export function AuthModal({ isOpen, onClose, onAuthSuccess }) {
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
   const [successMsg, setSuccessMsg] = useState('')
+
+  // 2FA & Forgot Password OTP state
+  const [otpCode, setOtpCode] = useState('')
+  const [pending2faUser, setPending2faUser] = useState(null)
+  const [pending2faRole, setPending2faRole] = useState('Customer')
+  const [forgotOtpSent, setForgotOtpSent] = useState(false)
+  const [newResetPassword, setNewResetPassword] = useState('')
 
   if (!isOpen) return null
 
@@ -89,8 +102,82 @@ export function AuthModal({ isOpen, onClose, onAuthSuccess }) {
             name: resolved.name,
           },
         }
+
+        // Check if 2FA is enabled for this user
+        const secCfg = await getUserSecuritySettings(data.user.id)
+        if (secCfg.two_factor_enabled) {
+          const otpRes = await requestOtpCode({
+            userId: data.user.id,
+            email: data.user.email,
+            purpose: 'two_factor',
+            channel: secCfg.two_factor_channel || 'email',
+            telegramChatId: secCfg.telegram_chat_id || '',
+            phone: secCfg.phone || '',
+          })
+          setPending2faUser(enrichedUser)
+          setPending2faRole(resolved.role)
+          setOtpCode('')
+          setMode('2fa')
+          setSuccessMsg(
+            otpRes.simulated
+              ? `المصادقة الثنائية مفعلة (وضع المحاكاة): رمز التحقق هو (${otpRes.code}).`
+              : `تم إرسال رمز التحقق الثنائي إلى (${secCfg.two_factor_channel === 'telegram' ? 'Telegram' : data.user.email}).`
+          )
+          return
+        }
+
         onAuthSuccess?.(enrichedUser, resolved.role)
         onClose()
+      } else if (mode === '2fa') {
+        await verifyOtpCode({
+          userId: pending2faUser?.id,
+          email: pending2faUser?.email || email.trim(),
+          code: otpCode,
+          purpose: 'two_factor',
+        })
+        onAuthSuccess?.(pending2faUser, pending2faRole)
+        setPending2faUser(null)
+        setOtpCode('')
+        setMode('login')
+        onClose()
+      } else if (mode === 'forgot') {
+        if (!forgotOtpSent) {
+          const otpRes = await requestOtpCode({
+            email: email.trim(),
+            purpose: 'password_reset',
+            channel: 'email',
+          })
+          setForgotOtpSent(true)
+          setSuccessMsg(
+            otpRes.simulated
+              ? `وضع المحاكاة: رمز استعادة كلمة المرور هو (${otpRes.code}).`
+              : `تم إرسال رمز استعادة كلمة المرور إلى ${email.trim()}.`
+          )
+        } else {
+          if (newResetPassword.length < 6) {
+            throw new Error('كلمة المرور الجديدة يجب أن تتكون من 6 أحرف على الأقل.')
+          }
+          await verifyOtpCode({
+            email: email.trim(),
+            code: otpCode,
+            purpose: 'password_reset',
+          })
+          await supabase.auth.resetPasswordForEmail(email.trim())
+          await createAuditLog({
+            actor_type: 'System',
+            actor_id: email.trim(),
+            event: 'PASSWORD_RESET_OTP_VERIFIED',
+            before_json: null,
+            after_json: { email: email.trim(), verified: true },
+          })
+          setForgotOtpSent(false)
+          setOtpCode('')
+          setNewResetPassword('')
+          setMode('login')
+          setSuccessMsg(
+            'تم التحقق من الرمز وإرسال رابط تأكيد إعادة تعيين كلمة المرور لبريدك الإلكتروني.'
+          )
+        }
       } else {
         const cleanName = name.trim() || email.split('@')[0]
         const { data, error } = await supabase.auth.signUp({
@@ -136,7 +223,13 @@ export function AuthModal({ isOpen, onClose, onAuthSuccess }) {
           <div className="flex items-center gap-2.5">
             <WaselnaLogo className="w-8 h-8 rounded-lg shadow-sm shrink-0" />
             <h3 className="text-base sm:text-lg font-bold text-slate-900">
-              {mode === 'login' ? 'تسجيل الدخول إلى وصلنا' : 'إنشاء حساب جديد'}
+              {mode === 'login'
+                ? 'تسجيل الدخول إلى وصلنا'
+                : mode === 'signup'
+                  ? 'إنشاء حساب جديد'
+                  : mode === '2fa'
+                    ? 'التحقق الثنائي (2FA)'
+                    : 'استعادة كلمة المرور'}
             </h3>
           </div>
           <button
@@ -210,35 +303,123 @@ export function AuthModal({ isOpen, onClose, onAuthSuccess }) {
             </>
           )}
 
-          <div>
-            <label className="block text-sm font-semibold text-slate-700 mb-1">
-              البريد الإلكتروني
-            </label>
-            <input
-              type="email"
-              required
-              dir="ltr"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@company.com"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-left focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
-          </div>
+          {mode === '2fa' ? (
+            <div>
+              <label className="block text-sm font-semibold text-slate-700 mb-1">
+                رمز التحقق الثنائي (6 أرقام)
+              </label>
+              <input
+                type="text"
+                required
+                dir="ltr"
+                maxLength={6}
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value)}
+                placeholder="123456"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-center text-lg tracking-widest focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+          ) : mode === 'forgot' ? (
+            <>
+              <div>
+                <label className="block text-sm font-semibold text-slate-700 mb-1">
+                  البريد الإلكتروني
+                </label>
+                <input
+                  type="email"
+                  required
+                  dir="ltr"
+                  disabled={forgotOtpSent}
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="name@company.com"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-left disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              {forgotOtpSent && (
+                <>
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-700 mb-1">
+                      رمز التحقق (6 أرقام)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      dir="ltr"
+                      maxLength={6}
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value)}
+                      placeholder="123456"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-center text-base tracking-widest focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-700 mb-1">
+                      كلمة المرور الجديدة
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      dir="ltr"
+                      value={newResetPassword}
+                      onChange={(e) => setNewResetPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-left focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <div>
+                <label className="block text-sm font-semibold text-slate-700 mb-1">
+                  البريد الإلكتروني
+                </label>
+                <input
+                  type="email"
+                  required
+                  dir="ltr"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="name@company.com"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-left focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
 
-          <div>
-            <label className="block text-sm font-semibold text-slate-700 mb-1">
-              كلمة المرور
-            </label>
-            <input
-              type="password"
-              required
-              dir="ltr"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-left focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
-          </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-sm font-semibold text-slate-700">
+                    كلمة المرور
+                  </label>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('forgot')
+                        setForgotOtpSent(false)
+                        setOtpCode('')
+                        setErrorMsg('')
+                        setSuccessMsg('')
+                      }}
+                      className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-700"
+                    >
+                      نسيت كلمة المرور؟
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  required
+                  dir="ltr"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-left focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            </>
+          )}
 
           <button
             type="submit"
@@ -249,6 +430,22 @@ export function AuthModal({ isOpen, onClose, onAuthSuccess }) {
               <>
                 <LogIn className="w-4 h-4" />
                 <span>{loading ? 'جاري الدخول...' : 'تسجيل الدخول'}</span>
+              </>
+            ) : mode === '2fa' ? (
+              <>
+                <ShieldCheck className="w-4 h-4" />
+                <span>{loading ? 'جاري التحقق...' : 'تأكيد الدخول (2FA)'}</span>
+              </>
+            ) : mode === 'forgot' ? (
+              <>
+                <KeyRound className="w-4 h-4" />
+                <span>
+                  {loading
+                    ? 'جاري التنفيذ...'
+                    : forgotOtpSent
+                      ? 'تأكيد واستعادة كلمة المرور'
+                      : 'إرسال رمز التحقق OTP'}
+                </span>
               </>
             ) : (
               <>
@@ -263,6 +460,8 @@ export function AuthModal({ isOpen, onClose, onAuthSuccess }) {
               type="button"
               onClick={() => {
                 setMode(mode === 'login' ? 'signup' : 'login')
+                setForgotOtpSent(false)
+                setPending2faUser(null)
                 setErrorMsg('')
                 setSuccessMsg('')
               }}
@@ -270,7 +469,7 @@ export function AuthModal({ isOpen, onClose, onAuthSuccess }) {
             >
               {mode === 'login'
                 ? 'ليس لديك حساب؟ أنشئ حساباً جديداً'
-                : 'لديك حساب بالفعل؟ تسجيل الدخول'}
+                : 'العودة لتسجيل الدخول'}
             </button>
           </div>
         </form>

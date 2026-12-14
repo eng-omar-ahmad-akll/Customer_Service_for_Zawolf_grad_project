@@ -12,8 +12,12 @@ import {
   Shield,
   X,
   Eye,
+  Flag,
 } from 'lucide-react'
-import { decideApprovalRequest } from '../services/resolveApi'
+import {
+  decideApprovalRequest,
+  resolveReportedTicketBySupervisor,
+} from '../services/resolveApi'
 import {
   ApprovalStatusBadge,
   IntentBadge,
@@ -37,8 +41,17 @@ export function SupervisorView({
   onDataChanged,
 }) {
   const [processingId, setProcessingId] = useState(null)
+  const [resolvingReportId, setResolvingReportId] = useState(null)
   const [activeLogTab, setActiveLogTab] = useState('audit') // 'audit' | 'actions'
   const [selectedAuditLog, setSelectedAuditLog] = useState(null)
+
+  const reportedTickets = useMemo(
+    () =>
+      tickets.filter(
+        (t) => t.is_reported === true || t.status === 'Escalated'
+      ),
+    [tickets]
+  )
 
   const AUDIT_EVENT_LABELS = {
     TICKET_CREATED: 'إنشاء تذكرة جديدة',
@@ -91,6 +104,22 @@ export function SupervisorView({
     }
   }
 
+  async function handleResolveReported(ticket, decision) {
+    setResolvingReportId(ticket.id)
+    try {
+      await resolveReportedTicketBySupervisor({
+        ticket,
+        decision,
+        supervisorId,
+      })
+      await onDataChanged?.()
+    } catch (err) {
+      console.error('Failed to resolve reported ticket:', err)
+    } finally {
+      setResolvingReportId(null)
+    }
+  }
+
   return (
     <div className="space-y-6">
       {/* KPI Summary Cards + Read-only Security Alert Counter */}
@@ -125,6 +154,101 @@ export function SupervisorView({
           icon={Shield}
           tone="rose"
         />
+      </section>
+
+      {/* Customer Escalations (Reported Tickets) */}
+      <section className="bg-white rounded-2xl border border-rose-200 shadow-sm overflow-hidden">
+        <div className="px-6 py-4 border-b border-rose-100 bg-rose-50/60 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Flag className="w-5 h-5 text-rose-600 shrink-0" />
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                تذاكر مُبلّغ عنها من العملاء (Customer Escalations)
+              </h2>
+              <p className="text-xs text-slate-500">
+                مراجعة شكاوى العملاء المصعدة مباشرة وتجاوز قرارات الرفض السابقة عند الحاجة
+              </p>
+            </div>
+          </div>
+          <span className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-800 text-xs font-bold">
+            {reportedTickets.length} تذكرة مصعدة
+          </span>
+        </div>
+
+        {reportedTickets.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-400">
+            لا توجد تذاكر مصعدة من العملاء حالياً.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {reportedTickets.map((ticket) => {
+              const order = ticket.order_id
+                ? orders.find((o) => o.id === ticket.order_id)
+                : null
+              const prevApproval = approvalRequests.find(
+                (a) => a.ticket_id === ticket.id
+              )
+              const isBusy = resolvingReportId === ticket.id
+
+              return (
+                <div
+                  key={ticket.id}
+                  className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-rose-50/20 transition"
+                >
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs px-2 py-0.5 rounded bg-slate-900 text-white">
+                        {ticket.order_id || 'بدون رقم طلب'}
+                      </span>
+                      <IntentBadge intent={ticket.intent} />
+                      <PriorityBadge priority={ticket.priority} />
+                      <StatusBadge status={ticket.status} />
+                    </div>
+                    {ticket.report_reason && (
+                      <p className="text-xs text-rose-900 bg-rose-50 px-3 py-2 rounded-lg border border-rose-200">
+                        <strong>سبب إبلاغ العميل: </strong>
+                        {ticket.report_reason}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-500">
+                      {order && (
+                        <span>
+                          الطلب: <strong>{order.product}</strong> ({formatCurrencyEGP(order.amount)})
+                        </span>
+                      )}
+                      {prevApproval && (
+                        <span>
+                          آخر قرار موافقة: <strong>{prevApproval.status}</strong> ({prevApproval.reason})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleResolveReported(ticket, 'Resolved')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition shadow-sm"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>اعتماد الحل / الاسترداد</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleResolveReported(ticket, 'Closed')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold transition shadow-sm"
+                    >
+                      <XCircle className="w-4 h-4" />
+                      <span>إغلاق نهائي</span>
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
       </section>
 
       {/* Human-in-the-Loop Approval Queue */}
