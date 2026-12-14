@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import { verifyOtpToken } from './_otpCrypto.js'
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -12,6 +13,7 @@ export default async function handler(req, res) {
       oldEmail = '',
       newEmail = '',
       otpCode = '',
+      otpToken = '',
       actorRole = 'Customer',
       actorName = '',
     } = req.body || {}
@@ -69,40 +71,50 @@ export default async function handler(req, res) {
       })
     }
 
-    // 2. Verify OTP in public.otp_codes
-    const nowIso = new Date().toISOString()
-    const { data: otpRows, error: otpErr } = await supabaseAdmin
-      .from('otp_codes')
-      .select('*')
-      .eq('code', cleanCode)
-      .eq('purpose', 'email_change')
-      .eq('used', false)
-      .gt('expires_at', nowIso)
-      .order('created_at', { ascending: false })
-      .limit(10)
+    // 2. Verify OTP via HMAC otpToken OR public.otp_codes
+    let verified = verifyOtpToken({
+      otpToken,
+      code: cleanCode,
+      purpose: 'email_change',
+    })
 
-    if (otpErr) {
-      return res.status(500).json({ ok: false, error: otpErr.message })
+    if (!verified) {
+      const nowIso = new Date().toISOString()
+      const { data: otpRows, error: otpErr } = await supabaseAdmin
+        .from('otp_codes')
+        .select('*')
+        .eq('code', cleanCode)
+        .eq('purpose', 'email_change')
+        .eq('used', false)
+        .gt('expires_at', nowIso)
+        .order('created_at', { ascending: false })
+        .limit(10)
+
+      if (otpErr) {
+        return res.status(500).json({ ok: false, error: otpErr.message })
+      }
+
+      const matchedOtp = (otpRows || []).find(
+        (row) =>
+          (row.email || '').toLowerCase() === cleanNewEmail ||
+          row.user_id === userId
+      )
+
+      if (matchedOtp) {
+        verified = true
+        await supabaseAdmin
+          .from('otp_codes')
+          .update({ used: true })
+          .eq('id', matchedOtp.id)
+      }
     }
 
-    const matchedOtp = (otpRows || []).find(
-      (row) =>
-        (row.email || '').toLowerCase() === cleanNewEmail ||
-        row.user_id === userId
-    )
-
-    if (!matchedOtp) {
+    if (!verified) {
       return res.status(400).json({
         ok: false,
         error: 'رمز التحقق غير صحيح أو منتهي الصلاحية.',
       })
     }
-
-    // 3. Mark OTP as used
-    await supabaseAdmin
-      .from('otp_codes')
-      .update({ used: true })
-      .eq('id', matchedOtp.id)
 
     // 4. Update email directly in Supabase Auth (bypasses built-in confirmation rate limits)
     const { error: authUpdateErr } =

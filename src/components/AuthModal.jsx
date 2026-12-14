@@ -65,10 +65,12 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
 
   // 2FA & Forgot Password OTP state
   const [otpCode, setOtpCode] = useState('')
+  const [authOtpToken, setAuthOtpToken] = useState('')
   const [pending2faUser, setPending2faUser] = useState(null)
   const [pending2faRole, setPending2faRole] = useState('Customer')
   const [pending2faSettings, setPending2faSettings] = useState(null)
   const [forgotOtpSent, setForgotOtpSent] = useState(false)
+  const [forgotOtpToken, setForgotOtpToken] = useState('')
   const [forgotChannel, setForgotChannel] = useState('email')
   const [forgotIdentifier, setForgotIdentifier] = useState('')
   const [newResetPassword, setNewResetPassword] = useState('')
@@ -124,6 +126,7 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
           setPending2faUser(enrichedUser)
           setPending2faRole(resolved.role)
           setPending2faSettings(secCfg)
+          setAuthOtpToken(otpRes.otpToken || '')
           setOtpCode('')
           setMode('2fa')
           setSuccessMsg(
@@ -142,9 +145,11 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
           email: pending2faUser?.email || email.trim(),
           code: otpCode,
           purpose: 'two_factor',
+          otpToken: authOtpToken,
         })
         onAuthSuccess?.(pending2faUser, pending2faRole)
         setPending2faUser(null)
+        setAuthOtpToken('')
         setOtpCode('')
         setMode('login')
         onClose()
@@ -161,6 +166,7 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
             purpose: 'password_reset',
             channel: forgotChannel,
           })
+          setForgotOtpToken(otpRes.otpToken || '')
           setForgotOtpSent(true)
           setSuccessMsg(
             otpRes.simulated
@@ -178,6 +184,7 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
               email: emailVal || rawIdent,
               telegramUsername: tgVal,
               otpCode: otpCode.trim(),
+              otpToken: forgotOtpToken,
               newPassword: newResetPassword,
             }),
           })
@@ -374,6 +381,7 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
                       purpose: 'two_factor',
                       channel: 'email',
                     })
+                    setAuthOtpToken(res.otpToken || '')
                     setSuccessMsg(
                       res.simulated
                         ? `وضع المحاكاة: رمز التحقق هو (${res.code}).`
@@ -397,6 +405,7 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
                         telegramChatId: pending2faSettings.telegram_chat_id,
                         telegramUsername: pending2faSettings.telegram_username,
                       })
+                      setAuthOtpToken(res.otpToken || '')
                       setSuccessMsg(
                         res.simulated
                           ? `وضع المحاكاة: رمز التحقق هو (${res.code}).`

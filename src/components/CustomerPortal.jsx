@@ -371,9 +371,7 @@ export function CustomerPortal({
                 ticket.missing_fields.includes('order_id')
 
               const normalizedStatus = (ticket.status || '').toLowerCase()
-              const canEdit = ['new', 'waiting for information', 'pending_info', 'in progress', 'in_progress'].includes(
-                normalizedStatus
-              )
+              const canEdit = normalizedStatus !== 'closed'
               const canReport =
                 ['resolved', 'closed', 'rejected'].includes(normalizedStatus) &&
                 !ticket.is_reported

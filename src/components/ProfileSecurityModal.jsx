@@ -44,8 +44,7 @@ export function ProfileSecurityModal({
   const [tgLinkCodeSent, setTgLinkCodeSent] = useState(false)
   const [tgLinkCode, setTgLinkCode] = useState('')
   const [tgPendingChatId, setTgPendingChatId] = useState('')
-  const [tgVerificationToken, setTgVerificationToken] = useState('')
-  const [tgExpiresAt, setTgExpiresAt] = useState('')
+  const [tgOtpToken, setTgOtpToken] = useState('')
   const [tgLinking, setTgLinking] = useState(false)
   const [tgNeedsStart, setTgNeedsStart] = useState(false)
 
@@ -54,6 +53,7 @@ export function ProfileSecurityModal({
   const [channel, setChannel] = useState('email')
   const [twoFactorOtpSent, setTwoFactorOtpSent] = useState(false)
   const [twoFactorOtpCode, setTwoFactorOtpCode] = useState('')
+  const [twoFactorOtpToken, setTwoFactorOtpToken] = useState('')
   const [saving2fa, setSaving2fa] = useState(false)
 
   // Password change state (Email or Telegram ONLY)
@@ -62,6 +62,7 @@ export function ProfileSecurityModal({
   const [pwChannel, setPwChannel] = useState('email')
   const [pwOtpSent, setPwOtpSent] = useState(false)
   const [pwOtpCode, setPwOtpCode] = useState('')
+  const [pwOtpToken, setPwOtpToken] = useState('')
   const [savingPw, setSavingPw] = useState(false)
 
   // Change Email state
@@ -69,6 +70,7 @@ export function ProfileSecurityModal({
   const [newEmailInput, setNewEmailInput] = useState('')
   const [emailOtpSent, setEmailOtpSent] = useState(false)
   const [emailOtpCode, setEmailOtpCode] = useState('')
+  const [emailOtpToken, setEmailOtpToken] = useState('')
   const [savingEmail, setSavingEmail] = useState(false)
 
   // Feedback & QR copy
@@ -165,8 +167,7 @@ export function ProfileSecurityModal({
       }
 
       setTgPendingChatId(res.chatId)
-      setTgVerificationToken(res.verificationToken || '')
-      setTgExpiresAt(res.expiresAt || '')
+      setTgOtpToken(res.otpToken || '')
       setTgLinkCodeSent(true)
       setFeedback({
         type: 'success',
@@ -192,8 +193,7 @@ export function ProfileSecurityModal({
         code: tgLinkCode,
         telegramUsername,
         chatId: tgPendingChatId,
-        verificationToken: tgVerificationToken,
-        expiresAt: tgExpiresAt,
+        otpToken: tgOtpToken,
         actorName: userName,
         actorRole: userRole,
       })
@@ -232,6 +232,7 @@ export function ProfileSecurityModal({
         telegramChatId,
         telegramUsername,
       })
+      setTwoFactorOtpToken(res.otpToken || '')
       setTwoFactorOtpSent(true)
       setFeedback({
         type: 'success',
@@ -256,6 +257,7 @@ export function ProfileSecurityModal({
         email: userEmail,
         code: twoFactorOtpCode,
         purpose: 'enable_2fa',
+        otpToken: twoFactorOtpToken,
       })
       await updateUserSecuritySettings(userId, {
         two_factor_enabled: true,
@@ -350,6 +352,7 @@ export function ProfileSecurityModal({
         telegramChatId,
         telegramUsername,
       })
+      setPwOtpToken(res.otpToken || '')
       setPwOtpSent(true)
       setFeedback({
         type: 'success',
@@ -374,6 +377,7 @@ export function ProfileSecurityModal({
         email: userEmail,
         code: pwOtpCode,
         purpose: 'password_change',
+        otpToken: pwOtpToken,
       })
       if (isSupabaseConfigured && supabase) {
         const { error } = await supabase.auth.updateUser({
@@ -429,6 +433,7 @@ export function ProfileSecurityModal({
         purpose: 'email_change',
         channel: 'email',
       })
+      setEmailOtpToken(res.otpToken || '')
       setEmailOtpSent(true)
       setFeedback({
         type: 'success',
@@ -457,6 +462,7 @@ export function ProfileSecurityModal({
           oldEmail: userEmail,
           newEmail: cleanNew,
           otpCode: emailOtpCode.trim(),
+          otpToken: emailOtpToken,
           actorRole: userRole,
           actorName: userName,
         }),

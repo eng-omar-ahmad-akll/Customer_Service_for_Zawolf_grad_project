@@ -908,6 +908,7 @@ export async function requestOtpCode({
   }
 
   let simulated = true
+  let otpToken = ''
   try {
     const res = await fetch('/api/send-otp', {
       method: 'POST',
@@ -926,6 +927,7 @@ export async function requestOtpCode({
       throw new Error(json?.error || 'تعذر إرسال رمز التحقق.')
     }
     simulated = Boolean(json?.simulated)
+    otpToken = json?.otpToken || ''
   } catch (err) {
     if (err instanceof Error && err.message && !err.message.includes('fetch')) {
       throw err
@@ -933,7 +935,7 @@ export async function requestOtpCode({
     simulated = true
   }
 
-  return { ok: true, simulated, code: simulated ? code : null, channel }
+  return { ok: true, simulated, code: simulated ? code : null, channel, otpToken }
 }
 
 export async function verifyOtpCode({
@@ -941,6 +943,7 @@ export async function verifyOtpCode({
   email = '',
   code,
   purpose = 'two_factor',
+  otpToken = '',
 }) {
   const cleanCode = String(code || '').trim()
   const cleanEmail = (email || '').trim().toLowerCase()
@@ -948,6 +951,34 @@ export async function verifyOtpCode({
 
   if (!/^\d{6}$/.test(cleanCode)) {
     throw new Error('يرجى إدخال رمز تحقق مكون من 6 أرقام.')
+  }
+
+  // 1. Prefer server-side HMAC otpToken verification when otpToken is present
+  if (otpToken) {
+    try {
+      const res = await fetch('/api/send-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'verify',
+          code: cleanCode,
+          purpose,
+          otpToken,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (res.ok && json?.ok) {
+        return { valid: true }
+      }
+      if (res.status === 400) {
+        throw new Error(json?.error || 'رمز التحقق غير صحيح أو منتهي الصلاحية.')
+      }
+    } catch (err) {
+      if (err instanceof Error && !err.message.includes('fetch')) {
+        throw err
+      }
+      // Fall through to DB / demoOtpStore if offline dev
+    }
   }
 
   if (isSupabaseConfigured && supabase) {
@@ -1120,8 +1151,7 @@ export async function requestTelegramLinkOtp({
       chatId: json.chatId || '',
       botUsername: json.botUsername || 'omars_team_waselna_resolve_otp_bot',
       code: json.simulated ? json.code : null,
-      verificationToken: json.verificationToken || '',
-      expiresAt: json.expiresAt || '',
+      otpToken: json.otpToken || '',
       message: json.message || '',
     }
   } catch (err) {
@@ -1157,8 +1187,7 @@ export async function confirmTelegramLinkVerification({
   code,
   telegramUsername,
   chatId,
-  verificationToken = '',
-  expiresAt = '',
+  otpToken = '',
   actorName = '',
   actorRole = 'Customer',
 }) {
@@ -1179,8 +1208,7 @@ export async function confirmTelegramLinkVerification({
         code: String(code || '').trim(),
         telegramUsername: cleanUsername,
         chatId,
-        verificationToken,
-        expiresAt,
+        otpToken,
       }),
     })
     const json = await res.json().catch(() => ({}))

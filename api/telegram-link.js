@@ -1,5 +1,5 @@
-import crypto from 'node:crypto'
 import { createClient } from '@supabase/supabase-js'
+import { createOtpToken, verifyOtpToken } from './_otpCrypto.js'
 
 function getSupabaseClient() {
   const supabaseUrl = (
@@ -18,22 +18,6 @@ function getSupabaseClient() {
   return createClient(supabaseUrl, key, {
     auth: { persistSession: false, autoRefreshToken: false },
   })
-}
-
-function getSigningSecret() {
-  return (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.TELEGRAM_BOT_TOKEN ||
-    'waselna-telegram-link-secret'
-  )
-}
-
-function signVerificationToken({ username, chatId, code, expiresAt }) {
-  const payload = `${username}|${chatId}|${code}|${expiresAt}`
-  return crypto
-    .createHmac('sha256', getSigningSecret())
-    .update(payload)
-    .digest('hex')
 }
 
 export default async function handler(req, res) {
@@ -58,10 +42,9 @@ export default async function handler(req, res) {
     // ACTION: VERIFY 6-digit Telegram Link Code
     // -----------------------------------------------------------------------
     if (action === 'verify') {
-      const cleanCode = String(body.code || '').trim()
+      const cleanCode = String(body.code || body.otpCode || '').trim()
       const chatId = String(body.chatId || '').trim()
-      const verificationToken = String(body.verificationToken || '').trim()
-      const expiresAt = String(body.expiresAt || '').trim()
+      const otpToken = String(body.otpToken || '').trim()
 
       if (!/^\d{6}$/.test(cleanCode)) {
         return res.status(400).json({
@@ -71,10 +54,14 @@ export default async function handler(req, res) {
       }
 
       const nowIso = new Date().toISOString()
-      let verified = false
+      let verified = verifyOtpToken({
+        otpToken,
+        code: cleanCode,
+        purpose: 'telegram_link',
+      })
 
-      // 1. Check public.otp_codes first
-      if (supabaseClient) {
+      // Also check public.otp_codes if not already verified via HMAC otpToken
+      if (!verified && supabaseClient) {
         const { data: otpRows } = await supabaseClient
           .from('otp_codes')
           .select('*')
@@ -103,19 +90,6 @@ export default async function handler(req, res) {
               .update({ used: true })
               .eq('id', matchedRow.id)
           }
-        }
-      }
-
-      // 2. Fallback: verify signed stateless token if DB insert was skipped/blocked
-      if (!verified && verificationToken && expiresAt && expiresAt > nowIso) {
-        const expectedToken = signVerificationToken({
-          username: cleanUsername,
-          chatId,
-          code: cleanCode,
-          expiresAt,
-        })
-        if (verificationToken === expectedToken) {
-          verified = true
         }
       }
 
@@ -168,11 +142,10 @@ export default async function handler(req, res) {
     // Graceful simulation when TELEGRAM_BOT_TOKEN is not yet set in environment
     if (!botToken) {
       const simChatId = `sim-${cleanUsername}`
-      const verificationToken = signVerificationToken({
-        username: cleanUsername,
-        chatId: simChatId,
+      const otpToken = createOtpToken({
+        identifier: cleanUsername,
         code,
-        expiresAt,
+        purpose: 'telegram_link',
       })
       return res.status(200).json({
         ok: true,
@@ -180,8 +153,7 @@ export default async function handler(req, res) {
         chatId: simChatId,
         botUsername: 'omars_team_waselna_resolve_otp_bot',
         code,
-        verificationToken,
-        expiresAt,
+        otpToken,
       })
     }
 
@@ -281,11 +253,10 @@ export default async function handler(req, res) {
       })
     }
 
-    const verificationToken = signVerificationToken({
-      username: cleanUsername,
-      chatId: matchedChatId,
+    const otpToken = createOtpToken({
+      identifier: cleanUsername,
       code,
-      expiresAt,
+      purpose: 'telegram_link',
     })
 
     return res.status(200).json({
@@ -293,8 +264,7 @@ export default async function handler(req, res) {
       simulated: false,
       chatId: matchedChatId,
       botUsername,
-      verificationToken,
-      expiresAt,
+      otpToken,
     })
   } catch (err) {
     console.error('telegram-link error:', err)

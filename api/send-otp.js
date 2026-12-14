@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer'
 import { createClient } from '@supabase/supabase-js'
+import { createOtpToken, verifyOtpToken } from './_otpCrypto.js'
 
 const PURPOSE_LABELS = {
   two_factor: 'التحقق الثنائي لتسجيل الدخول (2FA)',
@@ -56,6 +57,29 @@ export default async function handler(req, res) {
   }
 
   try {
+    const body = req.body || {}
+    if (body.action === 'verify') {
+      const cleanCode = String(body.code || body.otpCode || '').trim()
+      const purpose = String(body.purpose || 'two_factor').trim()
+      const otpToken = String(body.otpToken || '').trim()
+
+      if (!/^\d{6}$/.test(cleanCode)) {
+        return res.status(400).json({
+          ok: false,
+          error: 'يرجى إدخال رمز تحقق مكون من 6 أرقام.',
+        })
+      }
+
+      if (verifyOtpToken({ otpToken, code: cleanCode, purpose })) {
+        return res.status(200).json({ ok: true })
+      }
+
+      return res.status(400).json({
+        ok: false,
+        error: 'رمز التحقق غير صحيح أو منتهي الصلاحية.',
+      })
+    }
+
     const {
       email = '',
       code = '',
@@ -63,7 +87,7 @@ export default async function handler(req, res) {
       channel = 'email',
       telegramChatId = '',
       telegramUsername = '',
-    } = req.body || {}
+    } = body
 
     if (!code || String(code).length !== 6) {
       return res
@@ -79,6 +103,11 @@ export default async function handler(req, res) {
     }
 
     const purposeText = PURPOSE_LABELS[purpose] || 'التحقق الأمني'
+    const otpToken = createOtpToken({
+      identifier: email || telegramUsername || telegramChatId,
+      code,
+      purpose,
+    })
 
     // 1. Email delivery via Gmail SMTP (nodemailer)
     if (channel === 'email') {
@@ -90,6 +119,7 @@ export default async function handler(req, res) {
           ok: true,
           simulated: true,
           channel: 'email',
+          otpToken,
           message: 'SMTP credentials not configured; OTP stored for demo verification.',
         })
       }
@@ -130,7 +160,9 @@ export default async function handler(req, res) {
         html,
       })
 
-      return res.status(200).json({ ok: true, simulated: false, channel: 'email' })
+      return res
+        .status(200)
+        .json({ ok: true, simulated: false, channel: 'email', otpToken })
     }
 
     // 2. Telegram Bot delivery
@@ -147,6 +179,7 @@ export default async function handler(req, res) {
         ok: true,
         simulated: true,
         channel: 'telegram',
+        otpToken,
         message: 'TELEGRAM_BOT_TOKEN not configured; OTP stored for demo verification.',
       })
     }
@@ -188,7 +221,7 @@ export default async function handler(req, res) {
 
     return res
       .status(200)
-      .json({ ok: true, simulated: false, channel: 'telegram' })
+      .json({ ok: true, simulated: false, channel: 'telegram', otpToken })
   } catch (err) {
     console.error('send-otp error:', err)
     return res.status(500).json({ ok: false, error: 'Internal Server Error' })
