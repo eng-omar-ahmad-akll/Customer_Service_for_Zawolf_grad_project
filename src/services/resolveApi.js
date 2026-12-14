@@ -1,0 +1,594 @@
+import { supabase, isSupabaseConfigured, N8N_INTAKE_WEBHOOK } from '../lib/supabase'
+import { classifyTicketMessage } from '../utils/intentClassifier'
+import {
+  authorizeRoleAccess,
+  buildSecureWebhookRequest,
+  checkRateLimit,
+  detectSecurityThreats,
+  sanitizeInput,
+  validatePayloadLength,
+} from '../security/securityGuard'
+import {
+  DEMO_USERS,
+  DEMO_CUSTOMERS,
+  DEMO_ORDERS,
+  DEMO_POLICIES,
+  demoState,
+} from './demoStore'
+
+function generateUuid() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID()
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0
+    const v = c === 'x' ? r : (r & 0x3) | 0x8
+    return v.toString(16)
+  })
+}
+
+async function safeSelect(table, orderColumn = null, ascending = false) {
+  let query = supabase.from(table).select('*')
+  if (orderColumn) {
+    query = query.order(orderColumn, { ascending })
+  }
+  const { data, error } = await query
+  if (error && orderColumn) {
+    // Retry without ordering in case the column doesn't exist in user's deployed schema
+    const retry = await supabase.from(table).select('*')
+    if (retry.error) throw retry.error
+    return retry.data || []
+  }
+  if (error) throw error
+  return data || []
+}
+
+export async function fetchAllHubData() {
+  if (!isSupabaseConfigured) {
+    return {
+      users: [...DEMO_USERS],
+      customers: [...DEMO_CUSTOMERS],
+      orders: [...DEMO_ORDERS],
+      policies: [...DEMO_POLICIES],
+      tickets: [...demoState.tickets],
+      messages: [...demoState.messages],
+      approval_requests: [...demoState.approval_requests],
+      agent_actions: [...demoState.agent_actions],
+      audit_logs: [...demoState.audit_logs],
+    }
+  }
+
+  const [
+    users,
+    customers,
+    orders,
+    policies,
+    tickets,
+    messages,
+    approval_requests,
+    agent_actions,
+    audit_logs,
+  ] = await Promise.all([
+    safeSelect('users'),
+    safeSelect('customers'),
+    safeSelect('orders'),
+    safeSelect('policies'),
+    safeSelect('tickets', 'created_at', false),
+    safeSelect('messages', 'created_at', true),
+    safeSelect('approval_requests', 'created_at', false),
+    safeSelect('agent_actions', 'created_at', false),
+    safeSelect('audit_logs', 'created_at', false),
+  ])
+
+  return {
+    users,
+    customers,
+    orders,
+    policies,
+    tickets,
+    messages,
+    approval_requests,
+    agent_actions,
+    audit_logs,
+  }
+}
+
+export async function triggerN8nWebhook(payload) {
+  if (!N8N_INTAKE_WEBHOOK) return { skipped: true }
+  try {
+    const secureReq = buildSecureWebhookRequest({
+      ticketId: payload.ticket_id,
+      orderId: payload.order_id,
+      message: payload.message,
+    })
+    const response = await fetch(N8N_INTAKE_WEBHOOK, {
+      method: 'POST',
+      headers: secureReq.headers,
+      body: JSON.stringify(secureReq.body),
+    })
+    return { ok: response.ok, status: response.status }
+  } catch (err) {
+    console.warn('n8n intake webhook call failed (non-blocking):', err)
+    return { ok: false, error: err.message }
+  }
+}
+
+export async function createAuditLog({ actor_type, actor_id, event, before_json, after_json }) {
+  const entry = {
+    id: generateUuid(),
+    actor_type,
+    actor_id: String(actor_id || 'anonymous'),
+    event,
+    before_json: before_json ?? null,
+    after_json: after_json ?? null,
+  }
+
+  if (!isSupabaseConfigured) {
+    demoState.audit_logs.unshift({
+      ...entry,
+      created_at: new Date().toISOString(),
+    })
+    return entry
+  }
+
+  const { data, error } = await supabase.from('audit_logs').insert(entry).select().single()
+  if (error) {
+    console.error('Failed to insert audit_log:', error)
+    return entry
+  }
+  return data
+}
+
+export async function submitCustomerTicket({
+  customerId,
+  orderId,
+  messageText,
+  activeRole = 'Customer',
+  sessionCustomerId = null,
+}) {
+  // 1. OWASP A01: IDOR / Cross-Customer check
+  const idorCheck = authorizeRoleAccess({
+    currentRole: activeRole,
+    targetCustomerId: sessionCustomerId || customerId,
+    recordCustomerId: customerId,
+  })
+  if (!idorCheck.allowed) {
+    await createAuditLog({
+      actor_type: 'System',
+      actor_id: sessionCustomerId || customerId,
+      event: idorCheck.eventType,
+      before_json: null,
+      after_json: {
+        severity: 'HIGH',
+        threat_category: 'OWASP_A01_IDOR',
+        attempted_customer_id: customerId,
+      },
+    })
+    throw new Error(idorCheck.reason)
+  }
+
+  // 2. OWASP A04: Rate Limiting (max 5 tickets/min/session)
+  const rateCheck = checkRateLimit(customerId)
+  if (!rateCheck.allowed) {
+    await createAuditLog({
+      actor_type: 'System',
+      actor_id: customerId,
+      event: 'SECURITY_ALERT_RATE_LIMIT',
+      before_json: null,
+      after_json: {
+        severity: 'MEDIUM',
+        threat_category: 'OWASP_A04_RATE_LIMIT',
+        retry_after_seconds: rateCheck.retryAfterSeconds,
+      },
+    })
+    throw new Error(rateCheck.warningMessage)
+  }
+
+  // 3. Payload length check
+  const lenCheck = validatePayloadLength(messageText, 2000)
+  if (!lenCheck.valid) {
+    throw new Error(lenCheck.reason)
+  }
+
+  // 4. OWASP Top 10 & LLM01: Prompt Injection / SQLi / XSS threat detection
+  const msgThreat = detectSecurityThreats(messageText)
+  const orderThreat = detectSecurityThreats(orderId)
+  const detected = !msgThreat.safe ? msgThreat : !orderThreat.safe ? orderThreat : null
+  if (detected) {
+    await createAuditLog({
+      actor_type: 'System',
+      actor_id: customerId,
+      event: detected.eventType,
+      before_json: null,
+      after_json: {
+        severity: 'HIGH',
+        threat_category: detected.primaryCategory,
+        rules: detected.threats.map((t) => t.code),
+        sanitized_snippet: detected.sanitizedSnippet,
+      },
+    })
+    throw new Error(detected.warningMessage)
+  }
+
+  // 5. OWASP A03: Input sanitization
+  const sanitizedMsg = sanitizeInput(messageText)
+  const sanitizedOrder = sanitizeInput(orderId || '')
+  if (sanitizedMsg.wasSanitized || sanitizedOrder.wasSanitized) {
+    await createAuditLog({
+      actor_type: 'System',
+      actor_id: customerId,
+      event: 'SECURITY_INPUT_SANITIZED',
+      before_json: null,
+      after_json: {
+        severity: 'LOW',
+        threat_category: 'OWASP_A03_SANITIZATION',
+      },
+    })
+  }
+
+  const cleanOrderId = sanitizedOrder.sanitized
+  const cleanMessageText = sanitizedMsg.sanitized
+  const classification = classifyTicketMessage(cleanMessageText, cleanOrderId)
+
+  const newTicket = {
+    id: generateUuid(),
+    customer_id: customerId,
+    order_id: cleanOrderId || null,
+    intent: classification.intent,
+    priority: classification.priority,
+    status: classification.status,
+    sla_due_at: classification.sla_due_at,
+    missing_fields: classification.missing_fields,
+  }
+
+  const newMessage = {
+    id: generateUuid(),
+    ticket_id: newTicket.id,
+    sender_type: 'Customer',
+    content: cleanMessageText,
+    policy_id: null,
+    is_draft: false,
+  }
+
+  if (!isSupabaseConfigured) {
+    const nowIso = new Date().toISOString()
+    demoState.tickets.unshift({ ...newTicket, created_at: nowIso })
+    demoState.messages.push({ ...newMessage, created_at: nowIso })
+    await createAuditLog({
+      actor_type: 'Customer',
+      actor_id: customerId,
+      event: 'TICKET_CREATED',
+      before_json: null,
+      after_json: {
+        ticket_id: newTicket.id,
+        order_id: newTicket.order_id,
+        intent: newTicket.intent,
+        status: newTicket.status,
+        missing_fields: newTicket.missing_fields,
+      },
+    })
+    // Non-blocking n8n trigger
+    triggerN8nWebhook({
+      ticket_id: newTicket.id,
+      order_id: newTicket.order_id,
+      message: newMessage.content,
+    })
+    return { ticket: newTicket, message: newMessage }
+  }
+
+  const { data: insertedTicket, error: ticketError } = await supabase
+    .from('tickets')
+    .insert(newTicket)
+    .select()
+    .single()
+
+  if (ticketError) throw ticketError
+
+  const { data: insertedMessage, error: msgError } = await supabase
+    .from('messages')
+    .insert({ ...newMessage, ticket_id: insertedTicket.id })
+    .select()
+    .single()
+
+  if (msgError) throw msgError
+
+  await createAuditLog({
+    actor_type: 'Customer',
+    actor_id: customerId,
+    event: 'TICKET_CREATED',
+    before_json: null,
+    after_json: {
+      ticket_id: insertedTicket.id,
+      order_id: insertedTicket.order_id,
+      intent: insertedTicket.intent,
+      status: insertedTicket.status,
+      missing_fields: insertedTicket.missing_fields,
+    },
+  })
+
+  // Asynchronously trigger external n8n workflow if configured
+  triggerN8nWebhook({
+    ticket_id: insertedTicket.id,
+    order_id: insertedTicket.order_id,
+    message: insertedMessage.content,
+  })
+
+  return { ticket: insertedTicket, message: insertedMessage }
+}
+
+export async function sendSupportReply({
+  ticket,
+  content,
+  policyId,
+  agentId,
+  activeRole = 'Support Agent',
+}) {
+  const auth = authorizeRoleAccess({
+    currentRole: activeRole,
+    action: 'send_support_reply',
+  })
+  if (!auth.allowed) {
+    await createAuditLog({
+      actor_type: 'System',
+      actor_id: agentId,
+      event: auth.eventType,
+      before_json: null,
+      after_json: { severity: 'HIGH', threat_category: 'OWASP_A01_RBAC', action: 'send_support_reply' },
+    })
+    throw new Error(auth.reason)
+  }
+
+  const threat = detectSecurityThreats(content)
+  if (!threat.safe) {
+    await createAuditLog({
+      actor_type: 'System',
+      actor_id: agentId,
+      event: threat.eventType,
+      before_json: null,
+      after_json: {
+        severity: 'HIGH',
+        threat_category: threat.primaryCategory,
+        sanitized_snippet: threat.sanitizedSnippet,
+      },
+    })
+    throw new Error(threat.warningMessage)
+  }
+
+  const { sanitized: cleanContent } = sanitizeInput(content)
+  const previousStatus = ticket.status
+  // CRITICAL RULE: Sending a reply updates ticket status to 'In Progress' (never directly to 'Closed')
+  const nextStatus = 'In Progress'
+
+  const newMessage = {
+    id: generateUuid(),
+    ticket_id: ticket.id,
+    sender_type: 'Human Support',
+    content: cleanContent,
+    policy_id: policyId || null,
+    is_draft: false,
+  }
+
+  if (!isSupabaseConfigured) {
+    demoState.messages.push({ ...newMessage, created_at: new Date().toISOString() })
+    const target = demoState.tickets.find((t) => t.id === ticket.id)
+    if (target) target.status = nextStatus
+    await createAuditLog({
+      actor_type: 'Human Support',
+      actor_id: agentId,
+      event: 'SUPPORT_REPLY_SENT',
+      before_json: { status: previousStatus },
+      after_json: { status: nextStatus, policy_id: policyId || null },
+    })
+    return newMessage
+  }
+
+  const { data: insertedMessage, error: msgError } = await supabase
+    .from('messages')
+    .insert(newMessage)
+    .select()
+    .single()
+
+  if (msgError) throw msgError
+
+  const { error: ticketError } = await supabase
+    .from('tickets')
+    .update({ status: nextStatus })
+    .eq('id', ticket.id)
+
+  if (ticketError) throw ticketError
+
+  await createAuditLog({
+    actor_type: 'Human Support',
+    actor_id: agentId,
+    event: 'SUPPORT_REPLY_SENT',
+    before_json: { status: previousStatus },
+    after_json: { status: nextStatus, policy_id: policyId || null },
+  })
+
+  return insertedMessage
+}
+
+export async function requestSensitiveApproval({
+  ticket,
+  actionType,
+  reason,
+  agentId,
+  activeRole = 'Support Agent',
+}) {
+  const auth = authorizeRoleAccess({
+    currentRole: activeRole,
+    action: 'request_approval',
+  })
+  if (!auth.allowed) {
+    await createAuditLog({
+      actor_type: 'System',
+      actor_id: agentId,
+      event: auth.eventType,
+      before_json: null,
+      after_json: { severity: 'HIGH', threat_category: 'OWASP_A01_RBAC', action: 'request_approval' },
+    })
+    throw new Error(auth.reason)
+  }
+
+  const threat = detectSecurityThreats(reason)
+  if (!threat.safe) {
+    await createAuditLog({
+      actor_type: 'System',
+      actor_id: agentId,
+      event: threat.eventType,
+      before_json: null,
+      after_json: {
+        severity: 'HIGH',
+        threat_category: threat.primaryCategory,
+        sanitized_snippet: threat.sanitizedSnippet,
+      },
+    })
+    throw new Error(threat.warningMessage)
+  }
+
+  const { sanitized: cleanReason } = sanitizeInput(reason)
+  const previousStatus = ticket.status
+  const approvalRecord = {
+    id: generateUuid(),
+    ticket_id: ticket.id,
+    action_type: actionType,
+    reason: cleanReason,
+    status: 'Pending',
+    reviewer_id: null,
+    decided_at: null,
+  }
+
+  if (!isSupabaseConfigured) {
+    demoState.approval_requests.unshift({
+      ...approvalRecord,
+      created_at: new Date().toISOString(),
+    })
+    const target = demoState.tickets.find((t) => t.id === ticket.id)
+    if (target) target.status = 'Awaiting Approval'
+    await createAuditLog({
+      actor_type: 'Human Support',
+      actor_id: agentId,
+      event: 'APPROVAL_REQUESTED',
+      before_json: { status: previousStatus },
+      after_json: {
+        status: 'Awaiting Approval',
+        action_type: actionType,
+        approval_id: approvalRecord.id,
+      },
+    })
+    return approvalRecord
+  }
+
+  const { data: insertedApproval, error: appError } = await supabase
+    .from('approval_requests')
+    .insert(approvalRecord)
+    .select()
+    .single()
+
+  if (appError) throw appError
+
+  const { error: ticketError } = await supabase
+    .from('tickets')
+    .update({ status: 'Awaiting Approval' })
+    .eq('id', ticket.id)
+
+  if (ticketError) throw ticketError
+
+  await createAuditLog({
+    actor_type: 'Human Support',
+    actor_id: agentId,
+    event: 'APPROVAL_REQUESTED',
+    before_json: { status: previousStatus },
+    after_json: {
+      status: 'Awaiting Approval',
+      action_type: actionType,
+      approval_id: insertedApproval.id,
+    },
+  })
+
+  return insertedApproval
+}
+
+export async function decideApprovalRequest({
+  approval,
+  ticket,
+  decision, // 'Approved' | 'Rejected'
+  supervisorId,
+  activeRole = 'Supervisor',
+}) {
+  const auth = authorizeRoleAccess({
+    currentRole: activeRole,
+    action: 'decide_approval',
+  })
+  if (!auth.allowed) {
+    await createAuditLog({
+      actor_type: 'System',
+      actor_id: supervisorId,
+      event: auth.eventType,
+      before_json: null,
+      after_json: {
+        severity: 'HIGH',
+        threat_category: 'OWASP_A01_PRIVILEGE_ESCALATION',
+        attempted_role: activeRole,
+        approval_id: approval.id,
+      },
+    })
+    throw new Error(auth.reason)
+  }
+
+  const decidedAt = new Date().toISOString()
+  const nextTicketStatus = decision === 'Approved' ? 'Resolved' : 'Escalated'
+  const auditEvent =
+    decision === 'Approved' ? 'APPROVAL_GRANTED' : 'APPROVAL_REJECTED'
+
+  if (!isSupabaseConfigured) {
+    const targetApproval = demoState.approval_requests.find((a) => a.id === approval.id)
+    if (targetApproval) {
+      targetApproval.status = decision
+      targetApproval.reviewer_id = supervisorId
+      targetApproval.decided_at = decidedAt
+    }
+    if (ticket) {
+      const targetTicket = demoState.tickets.find((t) => t.id === ticket.id)
+      if (targetTicket) targetTicket.status = nextTicketStatus
+    }
+    await createAuditLog({
+      actor_type: 'Supervisor',
+      actor_id: supervisorId,
+      event: auditEvent,
+      before_json: { approval_status: approval.status, ticket_status: ticket?.status },
+      after_json: { approval_status: decision, ticket_status: nextTicketStatus },
+    })
+    return { decision, nextTicketStatus }
+  }
+
+  const { error: appError } = await supabase
+    .from('approval_requests')
+    .update({
+      status: decision,
+      reviewer_id: supervisorId,
+      decided_at: decidedAt,
+    })
+    .eq('id', approval.id)
+
+  if (appError) throw appError
+
+  if (ticket) {
+    const { error: ticketError } = await supabase
+      .from('tickets')
+      .update({ status: nextTicketStatus })
+      .eq('id', ticket.id)
+
+    if (ticketError) throw ticketError
+  }
+
+  await createAuditLog({
+    actor_type: 'Supervisor',
+    actor_id: supervisorId,
+    event: auditEvent,
+    before_json: { approval_status: approval.status, ticket_status: ticket?.status },
+    after_json: { approval_status: decision, ticket_status: nextTicketStatus },
+  })
+
+  return { decision, nextTicketStatus }
+}

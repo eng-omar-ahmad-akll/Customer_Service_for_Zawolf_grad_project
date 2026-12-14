@@ -1,0 +1,243 @@
+import { useState, useEffect, useCallback, useMemo } from 'react'
+import { AlertCircle, Loader2 } from 'lucide-react'
+import { supabase, isSupabaseConfigured } from './lib/supabase'
+import { fetchAllHubData, createAuditLog } from './services/resolveApi'
+import { authorizeRoleAccess } from './security/securityGuard'
+import { TopBar } from './components/TopBar'
+import { AuthModal } from './components/AuthModal'
+import { CustomerPortal } from './components/CustomerPortal'
+import { SupportAgentView } from './components/SupportAgentView'
+import { SupervisorView } from './components/SupervisorView'
+
+export function App() {
+  const [activeRole, setActiveRole] = useState('Customer')
+  const [authUser, setAuthUser] = useState(null)
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false)
+
+  const [hubData, setHubData] = useState({
+    users: [],
+    customers: [],
+    orders: [],
+    policies: [],
+    tickets: [],
+    messages: [],
+    approval_requests: [],
+    agent_actions: [],
+    audit_logs: [],
+  })
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
+
+  const loadData = useCallback(async (isManualRefresh = false) => {
+    if (isManualRefresh) setRefreshing(true)
+    else setLoading(true)
+    setErrorMsg('')
+
+    try {
+      const data = await fetchAllHubData()
+      setHubData(data)
+    } catch (err) {
+      setErrorMsg(
+        err.message || 'تعذر تحميل البيانات من Supabase. تأكد من صلاحيات الجداول (RLS).'
+      )
+    } finally {
+      setLoading(false)
+      setRefreshing(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    loadData(false)
+  }, [loadData])
+
+  // Sync Supabase Auth session & role metadata if configured
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return
+
+    supabase.auth.getSession().then(({ data }) => {
+      const user = data?.session?.user || null
+      setAuthUser(user)
+      if (user?.user_metadata?.role) {
+        setActiveRole(user.user_metadata.role)
+      }
+    })
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      const user = session?.user || null
+      setAuthUser(user)
+      if (user?.user_metadata?.role) {
+        setActiveRole(user.user_metadata.role)
+      }
+    })
+
+    return () => {
+      listener?.subscription?.unsubscribe()
+    }
+  }, [])
+
+  // Optional Supabase Realtime subscription for live updates across roles
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return
+
+    const channel = supabase
+      .channel('waselna-resolve-live')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'tickets' },
+        () => loadData(true)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'messages' },
+        () => loadData(true)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'approval_requests' },
+        () => loadData(true)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'audit_logs' },
+        () => loadData(true)
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [loadData])
+
+  const activeCustomerId = useMemo(() => {
+    if (authUser) {
+      const matched = hubData.customers.find((c) => c.user_id === authUser.id)
+      if (matched) return matched.id
+    }
+    return hubData.customers[0]?.id || 'c1111111-1111-1111-1111-111111111111'
+  }, [authUser, hubData.customers])
+
+  const activeAgentId = useMemo(() => {
+    if (authUser) return authUser.id
+    const agent = hubData.users.find((u) => u.role === 'Support Agent')
+    return agent?.id || '22222222-2222-2222-2222-222222222222'
+  }, [authUser, hubData.users])
+
+  const activeSupervisorId = useMemo(() => {
+    if (authUser) return authUser.id
+    const sup = hubData.users.find((u) => u.role === 'Supervisor')
+    return sup?.id || '33333333-3333-3333-3333-333333333333'
+  }, [authUser, hubData.users])
+
+  async function handleSignOut() {
+    if (supabase) {
+      await supabase.auth.signOut()
+    }
+    setAuthUser(null)
+  }
+
+  async function handleSelectRole(targetRole) {
+    const authenticatedRole = authUser?.user_metadata?.role
+    if (authenticatedRole === 'Customer' && targetRole !== 'Customer') {
+      const auth = authorizeRoleAccess({
+        currentRole: 'Customer',
+        targetView: targetRole,
+      })
+      if (!auth.allowed) {
+        await createAuditLog({
+          actor_type: 'System',
+          actor_id: activeCustomerId,
+          event: auth.eventType,
+          before_json: null,
+          after_json: {
+            severity: 'HIGH',
+            threat_category: 'OWASP_A01_UNAUTHORIZED_VIEW',
+            attempted_view: targetRole,
+          },
+        })
+        setErrorMsg(auth.reason)
+        await loadData(true)
+        return
+      }
+    }
+    setErrorMsg('')
+    setActiveRole(targetRole)
+  }
+
+  const effectiveRole =
+    authUser?.user_metadata?.role === 'Customer' ? 'Customer' : activeRole
+
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50" dir="rtl">
+      <TopBar
+        activeRole={effectiveRole}
+        onSelectRole={handleSelectRole}
+        authUser={authUser}
+        onOpenAuth={() => setIsAuthModalOpen(true)}
+        onSignOut={handleSignOut}
+        onRefresh={() => loadData(true)}
+        refreshing={refreshing}
+      />
+
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 py-4 sm:py-6">
+        {errorMsg && (
+          <div className="mb-5 flex items-start gap-2.5 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div>
+              <strong className="block font-bold">تنبيه أمني / النظام:</strong>
+              <span>{errorMsg}</span>
+            </div>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="flex flex-col items-center justify-center py-24 text-slate-500 gap-3">
+            <Loader2 className="w-8 h-8 animate-spin text-indigo-600" />
+            <p className="text-sm font-semibold">جاري تحميل مركز حلول العملاء...</p>
+          </div>
+        ) : effectiveRole === 'Customer' ? (
+          <CustomerPortal
+            customerId={activeCustomerId}
+            tickets={hubData.tickets}
+            messages={hubData.messages}
+            onDataChanged={() => loadData(true)}
+          />
+        ) : effectiveRole === 'Support Agent' ? (
+          <SupportAgentView
+            agentId={activeAgentId}
+            tickets={hubData.tickets}
+            orders={hubData.orders}
+            customers={hubData.customers}
+            policies={hubData.policies}
+            messages={hubData.messages}
+            approvalRequests={hubData.approval_requests}
+            onDataChanged={() => loadData(true)}
+          />
+        ) : (
+          <SupervisorView
+            supervisorId={activeSupervisorId}
+            tickets={hubData.tickets}
+            orders={hubData.orders}
+            approvalRequests={hubData.approval_requests}
+            agentActions={hubData.agent_actions}
+            auditLogs={hubData.audit_logs}
+            onDataChanged={() => loadData(true)}
+          />
+        )}
+      </main>
+
+      <AuthModal
+        isOpen={isAuthModalOpen}
+        onClose={() => setIsAuthModalOpen(false)}
+        onAuthSuccess={(user) => {
+          setAuthUser(user)
+          if (user?.user_metadata?.role) {
+            setActiveRole(user.user_metadata.role)
+          }
+        }}
+      />
+    </div>
+  )
+}
+
+export default App
