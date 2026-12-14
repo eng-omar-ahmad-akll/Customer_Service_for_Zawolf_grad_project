@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { X, LogIn, UserPlus, AlertCircle, CheckCircle2 } from 'lucide-react'
 import { supabase, isSupabaseConfigured } from '../lib/supabase'
+import { WaselnaLogo } from './WaselnaLogo'
 
 function mapAuthErrorToArabic(err) {
   const msg = (err?.message || '').toLowerCase()
@@ -132,9 +133,12 @@ export function AuthModal({ isOpen, onClose, onAuthSuccess }) {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
       <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50">
-          <h3 className="text-lg font-bold text-slate-900">
-            {mode === 'login' ? 'تسجيل الدخول عبر Supabase' : 'إنشاء حساب جديد'}
-          </h3>
+          <div className="flex items-center gap-2.5">
+            <WaselnaLogo className="w-8 h-8 rounded-lg shadow-sm shrink-0" />
+            <h3 className="text-base sm:text-lg font-bold text-slate-900">
+              {mode === 'login' ? 'تسجيل الدخول إلى وصلنا' : 'إنشاء حساب جديد'}
+            </h3>
+          </div>
           <button
             type="button"
             onClick={onClose}

@@ -6,9 +6,9 @@ import {
   LogIn,
   LogOut,
   Database,
-  Sparkles,
 } from 'lucide-react'
 import { isSupabaseConfigured } from '../lib/supabase'
+import { WaselnaLogo } from './WaselnaLogo'
 
 const ROLES = [
   {
@@ -45,20 +45,18 @@ export function TopBar({
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
         {/* Brand */}
         <div className="flex items-center gap-2.5 sm:gap-3">
-          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shadow-sm shrink-0">
-            <Sparkles className="w-5 h-5" />
-          </div>
+          <WaselnaLogo className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl shadow-sm shrink-0" />
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
-                وصلنا ريزولف
+                وصلنا Resolve
               </h1>
-              <span className="hidden sm:inline-block text-xs font-mono font-semibold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-100">
-                Waselna Resolve
+              <span className="hidden sm:inline-block text-[11px] font-mono font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
+                Waselna
               </span>
             </div>
             <p className="text-[11px] sm:text-xs text-slate-500">
-              مركز حلول خدمة العملاء الذكي للتجارة الإلكترونية
+              منصة حلول العملاء الذكية
             </p>
           </div>
         </div>

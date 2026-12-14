@@ -1,29 +1,43 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="bg-grad" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+    <linearGradient id="waselna-bg" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#0f172a" />
-      <stop offset="100%" stop-color="#1e293b" />
+      <stop offset="55%" stop-color="#0f293a" />
+      <stop offset="100%" stop-color="#065f46" />
     </linearGradient>
-    <linearGradient id="shield-grad" x1="16" y1="10" x2="48" y2="54" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#34d399" />
-      <stop offset="100%" stop-color="#10b981" />
+    <linearGradient id="waselna-swoosh" x1="12" y1="44" x2="52" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10b981" />
+      <stop offset="100%" stop-color="#34d399" />
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="16" fill="url(#bg-grad)" />
-  <rect x="1" y="1" width="62" height="62" rx="15" stroke="#10b981" stroke-opacity="0.25" stroke-width="2" />
+  <rect width="64" height="64" rx="16" fill="url(#waselna-bg)" />
+  <rect x="1.5" y="1.5" width="61" height="61" rx="14.5" stroke="#34d399" stroke-opacity="0.22" stroke-width="1.5" />
+
+  <!-- Stylized Bold W Monogram -->
   <path
-    d="M32 10L15 17.5V30.5C15 41.8 22.25 51.9 32 55C41.75 51.9 49 41.8 49 30.5V17.5L32 10Z"
-    fill="url(#shield-grad)"
-    fill-opacity="0.16"
-    stroke="url(#shield-grad)"
-    stroke-width="3"
-    stroke-linejoin="round"
-  />
-  <path
-    d="M24.5 32.5L29.5 37.5L40 26"
-    stroke="#10b981"
-    stroke-width="4"
+    d="M14 21L21.5 43L29.5 26L37.5 43L46 21"
+    stroke="#ffffff"
+    stroke-width="4.5"
     stroke-linecap="round"
     stroke-linejoin="round"
   />
+
+  <!-- Dynamic Delivery / Resolution Swoosh Arrow -->
+  <path
+    d="M16 48.5C26 51.5 39 48.5 50 35"
+    stroke="url(#waselna-swoosh)"
+    stroke-width="3.2"
+    stroke-linecap="round"
+  />
+  <path
+    d="M44.5 34.5L51 33.8L49.8 40.2"
+    stroke="#34d399"
+    stroke-width="3"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Bright Emerald Resolution Spark -->
+  <circle cx="50" cy="17" r="4" fill="#34d399" />
+  <circle cx="50" cy="17" r="7" fill="#10b981" fill-opacity="0.22" />
 </svg>
