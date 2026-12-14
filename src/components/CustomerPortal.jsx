@@ -59,11 +59,12 @@ export function CustomerPortal({
   const [submitting, setSubmitting] = useState(false)
   const [feedback, setFeedback] = useState(null)
 
-  // Inline edit state
+  // Inline edit state + immediate UI override cache
   const [editingTicketId, setEditingTicketId] = useState(null)
   const [editOrderId, setEditOrderId] = useState('')
   const [editDescription, setEditDescription] = useState('')
   const [savingEdit, setSavingEdit] = useState(false)
+  const [editedOverrides, setEditedOverrides] = useState({})
 
   // Inline delete confirmation state
   const [confirmDeleteId, setConfirmDeleteId] = useState(null)
@@ -120,7 +121,13 @@ export function CustomerPortal({
     setTicketActionFeedback(null)
     setEditingTicketId(ticket.id)
     setEditOrderId(ticket.order_id || '')
-    setEditDescription(primaryMessage?.content || '')
+    setEditDescription(
+      ticket.description ||
+        primaryMessage?.content ||
+        primaryMessage?.text ||
+        primaryMessage?.message ||
+        ''
+    )
   }
 
   async function handleSaveEdit(e, ticket, primaryMessage) {
@@ -131,17 +138,24 @@ export function CustomerPortal({
     setSavingEdit(true)
     setTicketActionFeedback(null)
     try {
-      await updateCustomerTicket(
+      const updated = await updateCustomerTicket(
         ticket.id,
         { description: editDescription, order_id: editOrderId },
         actorName,
         {
           customerId,
           previousOrderId: ticket.order_id || null,
-          previousDescription: primaryMessage?.content || '',
+          previousDescription: primaryMessage?.content || ticket.description || '',
           previousStatus: ticket.status,
         }
       )
+      setEditedOverrides((prev) => ({
+        ...prev,
+        [ticket.id]: {
+          order_id: updated.order_id,
+          description: updated.description,
+        },
+      }))
       setEditingTicketId(null)
       setTicketActionFeedback({
         type: 'success',
@@ -361,11 +375,15 @@ export function CustomerPortal({
           </div>
         ) : (
           <div className="space-y-3">
-            {customerTickets.map((ticket) => {
+            {customerTickets.map((rawTicket) => {
+              const override = editedOverrides[rawTicket.id]
+              const ticket = override
+                ? { ...rawTicket, ...override }
+                : rawTicket
               const ticketMsgs = messages.filter((m) => m.ticket_id === ticket.id)
               const primaryCustomerMsg = ticketMsgs.find(
-                (m) => m.sender_type === 'Customer'
-              )
+                (m) => (m.sender_type || '').toLowerCase() === 'customer'
+              ) || ticketMsgs[0]
               const hasMissingOrderId =
                 Array.isArray(ticket.missing_fields) &&
                 ticket.missing_fields.includes('order_id')
@@ -604,39 +622,60 @@ export function CustomerPortal({
 
                   {/* Conversation preview */}
                   <div className="space-y-2 pt-2 border-t border-slate-100">
-                    {ticketMsgs.map((msg) => (
-                      <div
-                        key={msg.id}
-                        className={`p-3 rounded-xl text-xs leading-relaxed ${
-                          msg.sender_type === 'Customer'
-                            ? 'bg-slate-50 text-slate-800 border border-slate-200/70'
-                            : 'bg-indigo-50/70 text-indigo-950 border border-indigo-100'
-                        }`}
-                      >
+                    {ticketMsgs.length === 0 && ticket.description ? (
+                      <div className="p-3 rounded-xl text-xs leading-relaxed bg-slate-50 text-slate-800 border border-slate-200/70">
                         <div className="flex items-center justify-between mb-1 text-[11px] font-bold">
-                          <span>
-                            {msg.sender_type === 'Customer'
-                              ? 'رسالتك'
-                              : msg.sender_type === 'Agent'
-                                ? 'الوكيل الذكي'
-                                : 'فريق الدعم البشري'}
-                          </span>
-                          <div className="flex items-center gap-2">
-                            {msg.policy_id && (
-                              <span className="font-mono px-1.5 py-0.5 rounded bg-white text-indigo-700 border border-indigo-200">
-                                {msg.policy_id}
-                              </span>
-                            )}
-                            {msg.created_at && (
-                              <span className="text-slate-400 font-normal">
-                                {formatDateTimeAr(msg.created_at)}
-                              </span>
-                            )}
-                          </div>
+                          <span>رسالتك</span>
                         </div>
-                        <p>{msg.content}</p>
+                        <p>{ticket.description}</p>
                       </div>
-                    ))}
+                    ) : (
+                      ticketMsgs.map((msg) => {
+                        const isPrimaryCustomer =
+                          primaryCustomerMsg && msg.id === primaryCustomerMsg.id
+                        const rawText =
+                          msg.content ?? msg.text ?? msg.message ?? ''
+                        const displayText = isPrimaryCustomer
+                          ? override?.description ||
+                            ticket.description ||
+                            rawText
+                          : rawText
+
+                        return (
+                          <div
+                            key={msg.id}
+                            className={`p-3 rounded-xl text-xs leading-relaxed ${
+                              (msg.sender_type || '').toLowerCase() === 'customer'
+                                ? 'bg-slate-50 text-slate-800 border border-slate-200/70'
+                                : 'bg-indigo-50/70 text-indigo-950 border border-indigo-100'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between mb-1 text-[11px] font-bold">
+                              <span>
+                                {(msg.sender_type || '').toLowerCase() === 'customer'
+                                  ? 'رسالتك'
+                                  : msg.sender_type === 'Agent'
+                                    ? 'الوكيل الذكي'
+                                    : 'فريق الدعم البشري'}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                {msg.policy_id && (
+                                  <span className="font-mono px-1.5 py-0.5 rounded bg-white text-indigo-700 border border-indigo-200">
+                                    {msg.policy_id}
+                                  </span>
+                                )}
+                                {msg.created_at && (
+                                  <span className="text-slate-400 font-normal">
+                                    {formatDateTimeAr(msg.created_at)}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <p>{displayText}</p>
+                          </div>
+                        )
+                      })
+                    )}
                   </div>
                 </div>
               )

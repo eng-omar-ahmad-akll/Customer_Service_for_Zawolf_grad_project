@@ -776,17 +776,29 @@ export async function updateCustomerTicket(
 
   const { data: existingMsgs } = await supabase
     .from('messages')
-    .select('id')
+    .select('*')
     .eq('ticket_id', ticketId)
-    .eq('sender_type', 'Customer')
     .order('created_at', { ascending: true })
-    .limit(1)
+    .limit(10)
 
-  if (existingMsgs && existingMsgs.length > 0) {
+  const targetMsg =
+    (existingMsgs || []).find(
+      (m) => (m.sender_type || '').toLowerCase() === 'customer'
+    ) ||
+    (existingMsgs || [])[0] ||
+    null
+
+  if (targetMsg) {
+    const msgUpdate = {}
+    if ('content' in targetMsg) msgUpdate.content = cleanDesc
+    if ('text' in targetMsg) msgUpdate.text = cleanDesc
+    if ('message' in targetMsg) msgUpdate.message = cleanDesc
+    if (Object.keys(msgUpdate).length === 0) msgUpdate.content = cleanDesc
+
     const { error: msgError } = await supabase
       .from('messages')
-      .update({ content: cleanDesc })
-      .eq('id', existingMsgs[0].id)
+      .update(msgUpdate)
+      .eq('id', targetMsg.id)
     if (msgError) throw mapDatabaseError(msgError)
   } else {
     const { error: insertMsgErr } = await supabase.from('messages').insert({
@@ -799,6 +811,12 @@ export async function updateCustomerTicket(
     })
     if (insertMsgErr) throw mapDatabaseError(insertMsgErr)
   }
+
+  const { data: refreshedMsgs } = await supabase
+    .from('messages')
+    .select('*')
+    .eq('ticket_id', ticketId)
+    .order('created_at', { ascending: true })
 
   await createAuditLog({
     actor_type: 'Customer',
@@ -817,7 +835,12 @@ export async function updateCustomerTicket(
     },
   })
 
-  return { ticketId, order_id: cleanOrderId, description: cleanDesc }
+  return {
+    ticketId,
+    order_id: cleanOrderId,
+    description: cleanDesc,
+    messages: refreshedMsgs || [],
+  }
 }
 
 /**
