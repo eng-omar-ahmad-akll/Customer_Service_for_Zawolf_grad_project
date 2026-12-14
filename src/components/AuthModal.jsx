@@ -68,6 +68,8 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
   const [pending2faUser, setPending2faUser] = useState(null)
   const [pending2faRole, setPending2faRole] = useState('Customer')
   const [forgotOtpSent, setForgotOtpSent] = useState(false)
+  const [forgotChannel, setForgotChannel] = useState('email')
+  const [forgotTelegramChatId, setForgotTelegramChatId] = useState('')
   const [newResetPassword, setNewResetPassword] = useState('')
 
   if (!isOpen) return null
@@ -145,37 +147,60 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
           const otpRes = await requestOtpCode({
             email: email.trim(),
             purpose: 'password_reset',
-            channel: 'email',
+            channel: forgotChannel,
+            telegramChatId: forgotTelegramChatId,
           })
           setForgotOtpSent(true)
           setSuccessMsg(
             otpRes.simulated
               ? `وضع المحاكاة: رمز استعادة كلمة المرور هو (${otpRes.code}).`
-              : `تم إرسال رمز استعادة كلمة المرور إلى ${email.trim()}.`
+              : `تم إرسال رمز استعادة كلمة المرور عبر ${forgotChannel === 'telegram' ? 'Telegram' : `البريد (${email.trim()})`}.`
           )
         } else {
           if (newResetPassword.length < 6) {
             throw new Error('كلمة المرور الجديدة يجب أن تتكون من 6 أحرف على الأقل.')
           }
-          await verifyOtpCode({
-            email: email.trim(),
-            code: otpCode,
-            purpose: 'password_reset',
+          const res = await fetch('/api/reset-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: email.trim(),
+              otpCode: otpCode.trim(),
+              newPassword: newResetPassword,
+            }),
           })
-          await supabase.auth.resetPasswordForEmail(email.trim())
+          const json = await res.json().catch(() => ({}))
+          if (!res.ok) {
+            if (json?.simulated) {
+              // Local dev fallback when SUPABASE_SERVICE_ROLE_KEY is not present
+              await verifyOtpCode({
+                email: email.trim(),
+                code: otpCode,
+                purpose: 'password_reset',
+              })
+            } else {
+              throw new Error(
+                json?.error || 'تعذر إعادة تعيين كلمة المرور، تحقق من الرمز.'
+              )
+            }
+          }
           await createAuditLog({
             actor_type: 'System',
             actor_id: email.trim(),
-            event: 'PASSWORD_RESET_OTP_VERIFIED',
+            event: 'PASSWORD_RESET_VIA_CUSTOM_OTP',
             before_json: null,
-            after_json: { email: email.trim(), verified: true },
+            after_json: {
+              email: email.trim(),
+              channel: forgotChannel,
+              verified: true,
+            },
           })
           setForgotOtpSent(false)
           setOtpCode('')
           setNewResetPassword('')
           setMode('login')
           setSuccessMsg(
-            'تم التحقق من الرمز وإرسال رابط تأكيد إعادة تعيين كلمة المرور لبريدك الإلكتروني.'
+            'تم تحديث كلمة المرور بنجاح! يمكنك الآن تسجيل الدخول بكلمة المرور الجديدة.'
           )
         }
       } else {
@@ -343,6 +368,39 @@ export function AuthModal({ isOpen, initialNotice = '', onClose, onAuthSuccess }
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-left disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
+              {!forgotOtpSent && (
+                <>
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-700 mb-1">
+                      قناة إرسال رمز التحقق
+                    </label>
+                    <select
+                      value={forgotChannel}
+                      onChange={(e) => setForgotChannel(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      <option value="email">البريد الإلكتروني (Gmail SMTP)</option>
+                      <option value="telegram">تليجرام (Telegram Bot)</option>
+                    </select>
+                  </div>
+                  {forgotChannel === 'telegram' && (
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-700 mb-1">
+                        معرف محادثة تليجرام (Telegram Chat ID)
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        dir="ltr"
+                        value={forgotTelegramChatId}
+                        onChange={(e) => setForgotTelegramChatId(e.target.value)}
+                        placeholder="123456789"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-sm text-left focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  )}
+                </>
+              )}
               {forgotOtpSent && (
                 <>
                   <div>

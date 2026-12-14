@@ -1,0 +1,105 @@
+import { createClient } from '@supabase/supabase-js'
+
+export default async function handler(req, res) {
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', ['POST'])
+    return res.status(405).json({ ok: false, error: 'Method Not Allowed' })
+  }
+
+  try {
+    const { email = '', otpCode = '', newPassword = '' } = req.body || {}
+    const cleanEmail = String(email).trim().toLowerCase()
+    const cleanCode = String(otpCode).trim()
+
+    if (!cleanEmail || !/^\d{6}$/.test(cleanCode) || String(newPassword).length < 6) {
+      return res.status(400).json({
+        ok: false,
+        error: 'يرجى إدخال البريد الإلكتروني ورمز تحقق من 6 أرقام وكلمة مرور (6 أحرف على الأقل).',
+      })
+    }
+
+    const supabaseUrl = (
+      process.env.SUPABASE_URL ||
+      process.env.VITE_SUPABASE_URL ||
+      ''
+    ).trim()
+    const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+
+    if (!supabaseUrl || !serviceRoleKey) {
+      return res.status(503).json({
+        ok: false,
+        simulated: true,
+        error: 'SUPABASE_SERVICE_ROLE_KEY is not configured on the server.',
+      })
+    }
+
+    const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    })
+
+    const nowIso = new Date().toISOString()
+
+    // 1. Verify OTP in public.otp_codes
+    const { data: otpRows, error: otpErr } = await supabaseAdmin
+      .from('otp_codes')
+      .select('*')
+      .eq('email', cleanEmail)
+      .eq('code', cleanCode)
+      .eq('purpose', 'password_reset')
+      .eq('used', false)
+      .gt('expires_at', nowIso)
+      .order('created_at', { ascending: false })
+      .limit(1)
+
+    if (otpErr) {
+      return res.status(500).json({ ok: false, error: otpErr.message })
+    }
+
+    if (!otpRows || otpRows.length === 0) {
+      return res.status(400).json({
+        ok: false,
+        error: 'رمز التحقق غير صحيح أو منتهي الصلاحية.',
+      })
+    }
+
+    // 2. Mark OTP as used
+    await supabaseAdmin
+      .from('otp_codes')
+      .update({ used: true })
+      .eq('id', otpRows[0].id)
+
+    // 3. Look up user by email via admin API
+    const { data: listData, error: listErr } =
+      await supabaseAdmin.auth.admin.listUsers({ perPage: 1000 })
+
+    if (listErr) {
+      return res.status(500).json({ ok: false, error: listErr.message })
+    }
+
+    const matchedUser = (listData?.users || []).find(
+      (u) => (u.email || '').toLowerCase() === cleanEmail
+    )
+
+    if (!matchedUser) {
+      return res.status(404).json({
+        ok: false,
+        error: 'لم يتم العثور على حساب مسجل بهذا البريد الإلكتروني.',
+      })
+    }
+
+    // 4. Update password directly via Admin API (zero Supabase built-in emails)
+    const { error: updateErr } = await supabaseAdmin.auth.admin.updateUserById(
+      matchedUser.id,
+      { password: String(newPassword) }
+    )
+
+    if (updateErr) {
+      return res.status(500).json({ ok: false, error: updateErr.message })
+    }
+
+    return res.status(200).json({ ok: true })
+  } catch (err) {
+    console.error('reset-password error:', err)
+    return res.status(500).json({ ok: false, error: 'Internal Server Error' })
+  }
+}
