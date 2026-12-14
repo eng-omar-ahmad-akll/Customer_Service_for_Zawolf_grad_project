@@ -300,6 +300,17 @@ export function App() {
         onClose={() => setIsProfileSecurityOpen(false)}
         authUser={authUser}
         activeRole={effectiveRole}
+        onEmailUpdated={async (newEmail) => {
+          setAuthUser((prev) => (prev ? { ...prev, email: newEmail } : prev))
+          if (isSupabaseConfigured && supabase) {
+            try {
+              await supabase.auth.refreshSession()
+            } catch {
+              // Session already updated in UI state
+            }
+          }
+          await loadData(true)
+        }}
       />
     </div>
   )

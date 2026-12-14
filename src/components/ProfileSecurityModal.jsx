@@ -13,6 +13,7 @@ import {
   CheckCircle2,
   ExternalLink,
   BadgeCheck,
+  Mail,
 } from 'lucide-react'
 import { supabase, isSupabaseConfigured } from '../lib/supabase'
 import {
@@ -30,6 +31,7 @@ export function ProfileSecurityModal({
   onClose,
   authUser,
   activeRole,
+  onEmailUpdated,
 }) {
   const [activeTab, setActiveTab] = useState('security') // 'security' | 'password' | 'qr'
   const [loadingSettings, setLoadingSettings] = useState(false)
@@ -62,6 +64,13 @@ export function ProfileSecurityModal({
   const [pwOtpCode, setPwOtpCode] = useState('')
   const [savingPw, setSavingPw] = useState(false)
 
+  // Change Email state
+  const [showChangeEmail, setShowChangeEmail] = useState(false)
+  const [newEmailInput, setNewEmailInput] = useState('')
+  const [emailOtpSent, setEmailOtpSent] = useState(false)
+  const [emailOtpCode, setEmailOtpCode] = useState('')
+  const [savingEmail, setSavingEmail] = useState(false)
+
   // Feedback & QR copy
   const [feedback, setFeedback] = useState(null)
   const [copiedId, setCopiedId] = useState(false)
@@ -83,6 +92,10 @@ export function ProfileSecurityModal({
     setTgLinkCodeSent(false)
     setTgLinkCode('')
     setTgNeedsStart(false)
+    setShowChangeEmail(false)
+    setNewEmailInput('')
+    setEmailOtpSent(false)
+    setEmailOtpCode('')
     setLoadingSettings(true)
     getUserSecuritySettings(userId)
       .then((cfg) => {
@@ -394,6 +407,97 @@ export function ProfileSecurityModal({
     }
   }
 
+  async function handleRequestEmailChangeOtp() {
+    setFeedback(null)
+    const cleanNew = newEmailInput.trim().toLowerCase()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanNew)) {
+      setFeedback({ type: 'error', text: 'يرجى إدخال بريد إلكتروني صحيح.' })
+      return
+    }
+    if (cleanNew === userEmail.toLowerCase()) {
+      setFeedback({
+        type: 'error',
+        text: 'البريد الإلكتروني الجديد مطابق للبريد الحالي.',
+      })
+      return
+    }
+    setSavingEmail(true)
+    try {
+      const res = await requestOtpCode({
+        userId,
+        email: cleanNew,
+        purpose: 'email_change',
+        channel: 'email',
+      })
+      setEmailOtpSent(true)
+      setFeedback({
+        type: 'success',
+        text: res.simulated
+          ? `وضع المحاكاة: رمز تأكيد البريد الجديد هو (${res.code}).`
+          : `تم إرسال رمز التحقق (6 أرقام) إلى البريد الجديد (${cleanNew}).`,
+      })
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message })
+    } finally {
+      setSavingEmail(false)
+    }
+  }
+
+  async function handleConfirmEmailChange(e) {
+    e.preventDefault()
+    setFeedback(null)
+    const cleanNew = newEmailInput.trim().toLowerCase()
+    setSavingEmail(true)
+    try {
+      const res = await fetch('/api/change-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId,
+          oldEmail: userEmail,
+          newEmail: cleanNew,
+          otpCode: emailOtpCode.trim(),
+          actorRole: userRole,
+          actorName: userName,
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        if (json?.simulated) {
+          await verifyOtpCode({
+            userId,
+            email: cleanNew,
+            code: emailOtpCode,
+            purpose: 'email_change',
+          })
+          await createAuditLog({
+            actor_type: userRole,
+            actor_id: userId,
+            event: 'EMAIL_CHANGED',
+            before_json: { email: userEmail },
+            after_json: { email: cleanNew, actor_name: userName },
+          })
+        } else {
+          throw new Error(json?.error || 'تعذر تحديث البريد الإلكتروني.')
+        }
+      }
+
+      await onEmailUpdated?.(cleanNew)
+      setShowChangeEmail(false)
+      setNewEmailInput('')
+      setEmailOtpCode('')
+      setEmailOtpSent(false)
+      setFeedback({
+        type: 'success',
+        text: `تم تحديث البريد الإلكتروني إلى (${cleanNew}) بنجاح!`,
+      })
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message })
+    } finally {
+      setSavingEmail(false)
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
       <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden">
@@ -486,9 +590,91 @@ export function ProfileSecurityModal({
             </div>
           )}
 
-          {/* TAB 1: Telegram Linking + 2FA Settings */}
+          {/* TAB 1: Change Email + Telegram Linking + 2FA Settings */}
           {activeTab === 'security' && (
             <div className="space-y-5">
+              {/* Change Email Card */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-bold text-slate-900 flex items-center gap-1.5">
+                      <Mail className="w-4 h-4 text-indigo-600" />
+                      <span>البريد الإلكتروني للحساب (Change Email)</span>
+                    </h4>
+                    <p className="text-[11px] font-mono text-slate-500 mt-0.5" dir="ltr">
+                      {userEmail}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowChangeEmail((v) => !v)
+                      setEmailOtpSent(false)
+                      setEmailOtpCode('')
+                      setFeedback(null)
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold text-[11px] transition"
+                  >
+                    {showChangeEmail ? 'إلغاء' : 'تغيير البريد الإلكتروني'}
+                  </button>
+                </div>
+
+                {showChangeEmail && (
+                  <div className="space-y-3 pt-2 border-t border-slate-200">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        البريد الإلكتروني الجديد
+                      </label>
+                      <input
+                        type="email"
+                        dir="ltr"
+                        disabled={emailOtpSent}
+                        value={newEmailInput}
+                        onChange={(e) => setNewEmailInput(e.target.value)}
+                        placeholder="new-email@gmail.com"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-left disabled:bg-slate-100"
+                      />
+                    </div>
+
+                    {!emailOtpSent ? (
+                      <button
+                        type="button"
+                        disabled={savingEmail || !newEmailInput.trim()}
+                        onClick={handleRequestEmailChangeOtp}
+                        className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold transition"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>
+                          {savingEmail
+                            ? 'جاري الإرسال...'
+                            : 'إرسال رمز التحقق للبريد الجديد'}
+                        </span>
+                      </button>
+                    ) : (
+                      <form onSubmit={handleConfirmEmailChange} className="space-y-2.5">
+                        <input
+                          type="text"
+                          required
+                          dir="ltr"
+                          maxLength={6}
+                          value={emailOtpCode}
+                          onChange={(e) => setEmailOtpCode(e.target.value)}
+                          placeholder="رمز التحقق (6 أرقام)"
+                          className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono text-center tracking-widest"
+                        />
+                        <button
+                          type="submit"
+                          disabled={savingEmail}
+                          className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold transition"
+                        >
+                          {savingEmail ? 'جاري التحديث...' : 'تأكيد وتحديث البريد'}
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* Link & Verify Telegram Card */}
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">

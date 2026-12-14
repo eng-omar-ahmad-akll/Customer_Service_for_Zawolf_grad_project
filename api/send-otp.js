@@ -7,6 +7,7 @@ const PURPOSE_LABELS = {
   password_reset: 'إعادة تعيين كلمة المرور',
   enable_2fa: 'تفعيل المصادقة الثنائية (2FA)',
   telegram_link: 'ربط وتوثيق حساب تليجرام',
+  email_change: 'تغيير البريد الإلكتروني',
 }
 
 async function lookupTelegramChatId({ email, telegramUsername }) {
