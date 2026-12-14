@@ -222,6 +222,7 @@ export function App() {
         ) : effectiveRole === 'Customer' ? (
           <CustomerPortal
             customerId={activeCustomerId}
+            actorName={authUser?.user_metadata?.name || authUser?.email || 'عميل'}
             tickets={hubData.tickets}
             messages={hubData.messages}
             onDataChanged={() => loadData(true)}

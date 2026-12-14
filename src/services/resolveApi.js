@@ -27,6 +27,53 @@ function generateUuid() {
   })
 }
 
+/**
+ * Map raw PostgreSQL / Supabase errors into clean, user-friendly Arabic messages.
+ * Never exposes internal constraint names, table names, or SQL details to the UI.
+ */
+export function mapDatabaseError(err) {
+  const code = String(err?.code || '')
+  const msg = String(err?.message || '')
+  const lower = msg.toLowerCase()
+
+  if (
+    code === '23503' ||
+    lower.includes('tickets_order_id_fkey') ||
+    lower.includes('foreign key constraint')
+  ) {
+    return new Error(
+      'رقم الطلب غير مسجل في النظام. يرجى التأكد من الرقم الصحيح أو ترك الحقل فارغاً.'
+    )
+  }
+
+  if (
+    code === '42501' ||
+    lower.includes('row-level security') ||
+    lower.includes('permission denied')
+  ) {
+    return new Error('ليس لديك صلاحية تنفيذ هذا الإجراء.')
+  }
+
+  if (code === '23505' || lower.includes('duplicate key')) {
+    return new Error('هذا السجل مسجل بالفعل في النظام.')
+  }
+
+  if (
+    lower.includes('violates') ||
+    lower.includes('constraint') ||
+    lower.includes('pgrst') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('relation ') ||
+    lower.includes('column ')
+  ) {
+    return new Error('تعذر إتمام العملية حالياً. يرجى المحاولة مرة أخرى.')
+  }
+
+  return err instanceof Error
+    ? err
+    : new Error(msg || 'حدث خطأ غير متوقع، يرجى المحاولة مرة أخرى.')
+}
+
 async function safeSelect(table, orderColumn = null, ascending = false) {
   let query = supabase.from(table).select('*')
   if (orderColumn) {
@@ -282,7 +329,7 @@ export async function submitCustomerTicket({
     .select()
     .single()
 
-  if (ticketError) throw ticketError
+  if (ticketError) throw mapDatabaseError(ticketError)
 
   const { data: insertedMessage, error: msgError } = await supabase
     .from('messages')
@@ -290,7 +337,7 @@ export async function submitCustomerTicket({
     .select()
     .single()
 
-  if (msgError) throw msgError
+  if (msgError) throw mapDatabaseError(msgError)
 
   await createAuditLog({
     actor_type: 'Customer',
@@ -591,4 +638,173 @@ export async function decideApprovalRequest({
   })
 
   return { decision, nextTicketStatus }
+}
+
+/**
+ * Update an existing customer ticket's description (primary customer message) and/or order_id,
+ * with security validation and mandatory audit logging.
+ */
+export async function updateCustomerTicket(
+  ticketId,
+  { description, order_id },
+  actorName = 'Customer',
+  options = {}
+) {
+  const lenCheck = validatePayloadLength(description, 2000)
+  if (!lenCheck.valid) {
+    throw new Error(lenCheck.reason)
+  }
+
+  const descThreat = detectSecurityThreats(description)
+  const orderThreat = detectSecurityThreats(order_id || '')
+  const detected = !descThreat.safe ? descThreat : !orderThreat.safe ? orderThreat : null
+  if (detected) {
+    await createAuditLog({
+      actor_type: 'System',
+      actor_id: actorName,
+      event: detected.eventType,
+      before_json: null,
+      after_json: {
+        severity: 'HIGH',
+        threat_category: detected.primaryCategory,
+        sanitized_snippet: detected.sanitizedSnippet,
+      },
+    })
+    throw new Error(detected.warningMessage)
+  }
+
+  const cleanDesc = sanitizeInput(description).sanitized
+  const cleanOrderId = sanitizeInput(order_id || '').sanitized || null
+  const missingFields = cleanOrderId ? [] : ['order_id']
+  const nextStatus = cleanOrderId
+    ? options.previousStatus === 'Waiting for Information'
+      ? 'New'
+      : options.previousStatus || 'New'
+    : 'Waiting for Information'
+
+  if (!isSupabaseConfigured) {
+    const targetTicket = demoState.tickets.find((t) => t.id === ticketId)
+    if (targetTicket) {
+      targetTicket.order_id = cleanOrderId
+      targetTicket.missing_fields = missingFields
+      targetTicket.status = nextStatus
+    }
+    const targetMsg = demoState.messages.find(
+      (m) => m.ticket_id === ticketId && m.sender_type === 'Customer'
+    )
+    if (targetMsg) {
+      targetMsg.content = cleanDesc
+    }
+    await createAuditLog({
+      actor_type: 'Customer',
+      actor_id: actorName,
+      event: 'TICKET_UPDATED_BY_CUSTOMER',
+      before_json: {
+        order_id: options.previousOrderId ?? null,
+        description: (options.previousDescription || '').slice(0, 120),
+      },
+      after_json: {
+        ticket_id: ticketId,
+        order_id: cleanOrderId,
+        description: cleanDesc.slice(0, 120),
+        actor_role: 'Customer',
+        actor_name: actorName,
+      },
+    })
+    return { ticketId, order_id: cleanOrderId, description: cleanDesc }
+  }
+
+  const { error: ticketError } = await supabase
+    .from('tickets')
+    .update({
+      order_id: cleanOrderId,
+      missing_fields: missingFields,
+      status: nextStatus,
+    })
+    .eq('id', ticketId)
+
+  if (ticketError) throw mapDatabaseError(ticketError)
+
+  const { data: existingMsgs } = await supabase
+    .from('messages')
+    .select('id')
+    .eq('ticket_id', ticketId)
+    .eq('sender_type', 'Customer')
+    .order('created_at', { ascending: true })
+    .limit(1)
+
+  if (existingMsgs && existingMsgs.length > 0) {
+    const { error: msgError } = await supabase
+      .from('messages')
+      .update({ content: cleanDesc })
+      .eq('id', existingMsgs[0].id)
+    if (msgError) throw mapDatabaseError(msgError)
+  }
+
+  await createAuditLog({
+    actor_type: 'Customer',
+    actor_id: actorName,
+    event: 'TICKET_UPDATED_BY_CUSTOMER',
+    before_json: {
+      order_id: options.previousOrderId ?? null,
+      description: (options.previousDescription || '').slice(0, 120),
+    },
+    after_json: {
+      ticket_id: ticketId,
+      order_id: cleanOrderId,
+      description: cleanDesc.slice(0, 120),
+      actor_role: 'Customer',
+      actor_name: actorName,
+    },
+  })
+
+  return { ticketId, order_id: cleanOrderId, description: cleanDesc }
+}
+
+/**
+ * Permanently record an immutable audit log entry BEFORE deleting a customer ticket.
+ */
+export async function deleteCustomerTicket(
+  ticketId,
+  ticketSnapshot = {},
+  actorName = 'Customer'
+) {
+  // 1. Write permanent audit log BEFORE deletion so the trail is preserved
+  await createAuditLog({
+    actor_type: 'Customer',
+    actor_id: actorName,
+    event: 'TICKET_DELETED_BY_CUSTOMER',
+    before_json: {
+      ticket_id: ticketId,
+      order_id: ticketSnapshot?.order_id || null,
+      status: ticketSnapshot?.status || null,
+      description_snippet: (ticketSnapshot?.description || '').slice(0, 120),
+    },
+    after_json: {
+      deleted: true,
+      actor_role: 'Customer',
+      actor_name: actorName,
+    },
+  })
+
+  if (!isSupabaseConfigured) {
+    demoState.tickets = demoState.tickets.filter((t) => t.id !== ticketId)
+    demoState.messages = demoState.messages.filter((m) => m.ticket_id !== ticketId)
+    demoState.approval_requests = demoState.approval_requests.filter(
+      (a) => a.ticket_id !== ticketId
+    )
+    return { deleted: true, ticketId }
+  }
+
+  // Delete child messages first in case FK does not cascade
+  await supabase.from('messages').delete().eq('ticket_id', ticketId)
+
+  const { error: deleteError } = await supabase
+    .from('tickets')
+    .delete()
+    .eq('id', ticketId)
+
+  if (deleteError) throw mapDatabaseError(deleteError)
+
+  return { deleted: true, ticketId }
 }

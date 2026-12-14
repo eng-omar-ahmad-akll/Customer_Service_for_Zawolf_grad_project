@@ -7,8 +7,17 @@ import {
   CheckCircle2,
   Sparkles,
   FileWarning,
+  Pencil,
+  Trash2,
+  Save,
+  X,
 } from 'lucide-react'
-import { submitCustomerTicket } from '../services/resolveApi'
+import {
+  submitCustomerTicket,
+  updateCustomerTicket,
+  deleteCustomerTicket,
+  mapDatabaseError,
+} from '../services/resolveApi'
 import {
   StatusBadge,
   PriorityBadge,
@@ -37,6 +46,7 @@ const QUICK_EXAMPLES = [
 
 export function CustomerPortal({
   customerId,
+  actorName = 'عميل',
   tickets,
   messages,
   onDataChanged,
@@ -45,6 +55,17 @@ export function CustomerPortal({
   const [messageText, setMessageText] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [feedback, setFeedback] = useState(null)
+
+  // Inline edit state
+  const [editingTicketId, setEditingTicketId] = useState(null)
+  const [editOrderId, setEditOrderId] = useState('')
+  const [editDescription, setEditDescription] = useState('')
+  const [savingEdit, setSavingEdit] = useState(false)
+
+  // Inline delete confirmation state
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null)
+  const [deletingId, setDeletingId] = useState(null)
+  const [ticketActionFeedback, setTicketActionFeedback] = useState(null)
 
   const customerTickets = useMemo(() => {
     return tickets.filter((t) => !customerId || t.customer_id === customerId)
@@ -74,12 +95,90 @@ export function CustomerPortal({
       setMessageText('')
       await onDataChanged?.()
     } catch (err) {
+      const friendlyErr = mapDatabaseError(err)
       setFeedback({
         type: 'error',
-        text: err.message || 'تعذر إرسال الطلب، يرجى المحاولة مرة أخرى.',
+        text: friendlyErr.message || 'تعذر إرسال الطلب، يرجى المحاولة مرة أخرى.',
       })
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  function startEditTicket(ticket, primaryMessage) {
+    setConfirmDeleteId(null)
+    setTicketActionFeedback(null)
+    setEditingTicketId(ticket.id)
+    setEditOrderId(ticket.order_id || '')
+    setEditDescription(primaryMessage?.content || '')
+  }
+
+  async function handleSaveEdit(e, ticket, primaryMessage) {
+    e.preventDefault()
+    if (!editDescription.trim()) return
+
+    setSavingEdit(true)
+    setTicketActionFeedback(null)
+    try {
+      await updateCustomerTicket(
+        ticket.id,
+        { description: editDescription, order_id: editOrderId },
+        actorName,
+        {
+          customerId,
+          previousOrderId: ticket.order_id || null,
+          previousDescription: primaryMessage?.content || '',
+          previousStatus: ticket.status,
+        }
+      )
+      setEditingTicketId(null)
+      setTicketActionFeedback({
+        type: 'success',
+        ticketId: ticket.id,
+        text: 'تم تحديث التذكرة وتسجيل التعديل في سجل المراجعة.',
+      })
+      await onDataChanged?.()
+    } catch (err) {
+      const friendlyErr = mapDatabaseError(err)
+      setTicketActionFeedback({
+        type: 'error',
+        ticketId: ticket.id,
+        text: friendlyErr.message,
+      })
+    } finally {
+      setSavingEdit(false)
+    }
+  }
+
+  async function handleConfirmDelete(ticket, primaryMessage) {
+    setDeletingId(ticket.id)
+    setTicketActionFeedback(null)
+    try {
+      await deleteCustomerTicket(
+        ticket.id,
+        {
+          customer_id: ticket.customer_id,
+          order_id: ticket.order_id,
+          status: ticket.status,
+          description: primaryMessage?.content || '',
+        },
+        actorName
+      )
+      setConfirmDeleteId(null)
+      setFeedback({
+        type: 'success',
+        text: 'تم حذف التذكرة وتسجيل العملية في سجل المراجعة.',
+      })
+      await onDataChanged?.()
+    } catch (err) {
+      const friendlyErr = mapDatabaseError(err)
+      setTicketActionFeedback({
+        type: 'error',
+        ticketId: ticket.id,
+        text: friendlyErr.message,
+      })
+    } finally {
+      setDeletingId(null)
     }
   }
 
@@ -222,14 +321,25 @@ export function CustomerPortal({
           <div className="space-y-3">
             {customerTickets.map((ticket) => {
               const ticketMsgs = messages.filter((m) => m.ticket_id === ticket.id)
+              const primaryCustomerMsg = ticketMsgs.find(
+                (m) => m.sender_type === 'Customer'
+              )
               const hasMissingOrderId =
                 Array.isArray(ticket.missing_fields) &&
                 ticket.missing_fields.includes('order_id')
 
+              const normalizedStatus = (ticket.status || '').toLowerCase()
+              const canEdit = ['new', 'waiting for information', 'pending_info', 'in progress', 'in_progress'].includes(
+                normalizedStatus
+              )
+              const isEditing = editingTicketId === ticket.id
+              const isConfirmingDelete = confirmDeleteId === ticket.id
+              const isDeleting = deletingId === ticket.id
+
               return (
                 <div
                   key={ticket.id}
-                  className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:border-indigo-200 transition space-y-3"
+                  className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm hover:border-indigo-200 transition space-y-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -239,17 +349,145 @@ export function CustomerPortal({
                       <IntentBadge intent={ticket.intent} />
                       <PriorityBadge priority={ticket.priority} />
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <SlaBadge slaDueAt={ticket.sla_due_at} status={ticket.status} />
                       <StatusBadge status={ticket.status} />
                     </div>
                   </div>
 
+                  {/* Customer Edit / Delete Controls */}
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    {canEdit && !isEditing && (
+                      <button
+                        type="button"
+                        onClick={() => startEditTicket(ticket, primaryCustomerMsg)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 transition"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>تعديل التذكرة</span>
+                      </button>
+                    )}
+                    {!isConfirmingDelete && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingTicketId(null)
+                          setTicketActionFeedback(null)
+                          setConfirmDeleteId(ticket.id)
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>حذف التذكرة</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {ticketActionFeedback &&
+                    ticketActionFeedback.ticketId === ticket.id && (
+                      <div
+                        className={`flex items-start gap-2 p-3 rounded-xl text-xs border ${
+                          ticketActionFeedback.type === 'success'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-rose-50 border-rose-200 text-rose-800'
+                        }`}
+                      >
+                        {ticketActionFeedback.type === 'success' ? (
+                          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        )}
+                        <span>{ticketActionFeedback.text}</span>
+                      </div>
+                    )}
+
+                  {/* Inline Delete Confirmation */}
+                  {isConfirmingDelete && (
+                    <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2.5 text-xs">
+                      <p className="font-bold text-rose-900">
+                        هل أنت متأكد من حذف هذه التذكرة؟ سيتم تسجيل عملية الحذف في سجل المراجعة.
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => handleConfirmDelete(ticket, primaryCustomerMsg)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold transition"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{isDeleting ? 'جاري الحذف...' : 'تأكيد الحذف'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 font-bold transition"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>إلغاء</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Inline Edit Form */}
+                  {isEditing && (
+                    <form
+                      onSubmit={(e) => handleSaveEdit(e, ticket, primaryCustomerMsg)}
+                      className="p-3.5 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-3"
+                    >
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                          رقم الطلب (اختياري)
+                        </label>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={editOrderId}
+                          onChange={(e) => setEditOrderId(e.target.value)}
+                          placeholder="WR-1042"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-mono text-right focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                          تفاصيل المشكلة
+                        </label>
+                        <textarea
+                          rows={3}
+                          required
+                          value={editDescription}
+                          onChange={(e) => setEditDescription(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={savingEdit || !editDescription.trim()}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold transition"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>{savingEdit ? 'جاري الحفظ...' : 'حفظ التعديلات'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingEdit}
+                          onClick={() => setEditingTicketId(null)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-bold transition"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>إلغاء</span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
                   {hasMissingOrderId && (
                     <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
                       <FileWarning className="w-4 h-4 shrink-0" />
                       <span>
-                        تنبيه: ينقص هذه التذكرة <strong>رقم الطلب (order_id)</strong> لتسريع الفحص.
+                        تنبيه: ينقص هذه التذكرة رقم الطلب لتسريع الفحص.
                       </span>
                     </div>
                   )}
