@@ -42,6 +42,8 @@ export function ProfileSecurityModal({
   const [tgLinkCodeSent, setTgLinkCodeSent] = useState(false)
   const [tgLinkCode, setTgLinkCode] = useState('')
   const [tgPendingChatId, setTgPendingChatId] = useState('')
+  const [tgVerificationToken, setTgVerificationToken] = useState('')
+  const [tgExpiresAt, setTgExpiresAt] = useState('')
   const [tgLinking, setTgLinking] = useState(false)
   const [tgNeedsStart, setTgNeedsStart] = useState(false)
 
@@ -150,6 +152,8 @@ export function ProfileSecurityModal({
       }
 
       setTgPendingChatId(res.chatId)
+      setTgVerificationToken(res.verificationToken || '')
+      setTgExpiresAt(res.expiresAt || '')
       setTgLinkCodeSent(true)
       setFeedback({
         type: 'success',
@@ -175,6 +179,8 @@ export function ProfileSecurityModal({
         code: tgLinkCode,
         telegramUsername,
         chatId: tgPendingChatId,
+        verificationToken: tgVerificationToken,
+        expiresAt: tgExpiresAt,
         actorName: userName,
         actorRole: userRole,
       })

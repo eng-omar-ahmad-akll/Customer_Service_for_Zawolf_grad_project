@@ -1088,6 +1088,7 @@ export async function requestTelegramLinkOtp({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        action: 'send',
         userId,
         email,
         telegramUsername: cleanUsername,
@@ -1119,6 +1120,8 @@ export async function requestTelegramLinkOtp({
       chatId: json.chatId || '',
       botUsername: json.botUsername || 'omars_team_waselna_resolve_otp_bot',
       code: json.simulated ? json.code : null,
+      verificationToken: json.verificationToken || '',
+      expiresAt: json.expiresAt || '',
       message: json.message || '',
     }
   } catch (err) {
@@ -1154,34 +1157,65 @@ export async function confirmTelegramLinkVerification({
   code,
   telegramUsername,
   chatId,
+  verificationToken = '',
+  expiresAt = '',
   actorName = '',
   actorRole = 'Customer',
 }) {
-  await verifyOtpCode({
-    userId,
-    email,
-    code,
-    purpose: 'telegram_link',
-  })
-
   const cleanUsername = String(telegramUsername || '')
     .trim()
     .replace(/^@+/, '')
     .toLowerCase()
 
+  let verifiedData = null
+  try {
+    const res = await fetch('/api/telegram-link', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'verify',
+        userId,
+        email,
+        code: String(code || '').trim(),
+        telegramUsername: cleanUsername,
+        chatId,
+        verificationToken,
+        expiresAt,
+      }),
+    })
+    const json = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      throw new Error(json?.error || 'رمز التحقق غير صحيح أو منتهي الصلاحية.')
+    }
+    verifiedData = json
+  } catch (err) {
+    // Only fall back to local demoOtpStore when /api/telegram-link is unreachable (offline dev)
+    if (err instanceof TypeError || err.message?.includes('fetch')) {
+      await verifyOtpCode({
+        userId,
+        email,
+        code,
+        purpose: 'telegram_link',
+      })
+    } else {
+      throw err
+    }
+  }
+
   const updated = await updateUserSecuritySettings(userId, {
-    telegram_username: cleanUsername,
-    telegram_chat_id: chatId,
+    telegram_username: verifiedData?.telegram_username || cleanUsername,
+    telegram_chat_id: verifiedData?.telegram_chat_id || chatId,
     telegram_verified: true,
   })
 
   await createAuditLog({
     actor_type: actorRole,
     actor_id: userId || email,
-    event: 'TELEGRAM_LINKED_AND_VERIFIED',
+    event: 'TELEGRAM_VERIFIED',
     before_json: null,
     after_json: {
-      telegram_username: cleanUsername,
+      telegram_username: updated.telegram_username,
+      telegram_chat_id: updated.telegram_chat_id,
       telegram_verified: true,
       actor_name: actorName || email,
     },

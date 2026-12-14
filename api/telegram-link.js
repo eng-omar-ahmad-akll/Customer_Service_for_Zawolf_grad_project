@@ -1,4 +1,40 @@
+import crypto from 'node:crypto'
 import { createClient } from '@supabase/supabase-js'
+
+function getSupabaseClient() {
+  const supabaseUrl = (
+    process.env.SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    ''
+  ).trim()
+  const key = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    ''
+  ).trim()
+
+  if (!supabaseUrl || !key) return null
+  return createClient(supabaseUrl, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  })
+}
+
+function getSigningSecret() {
+  return (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.TELEGRAM_BOT_TOKEN ||
+    'waselna-telegram-link-secret'
+  )
+}
+
+function signVerificationToken({ username, chatId, code, expiresAt }) {
+  const payload = `${username}|${chatId}|${code}|${expiresAt}`
+  return crypto
+    .createHmac('sha256', getSigningSecret())
+    .update(payload)
+    .digest('hex')
+}
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -7,13 +43,117 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { email = '', telegramUsername = '', userId = null } = req.body || {}
-    const cleanUsername = String(telegramUsername)
+    const body = req.body || {}
+    const action = body.action === 'verify' ? 'verify' : 'send'
+    const cleanUsername = String(body.telegramUsername || '')
       .trim()
       .replace(/^@+/, '')
       .toLowerCase()
-    const cleanEmail = String(email).trim().toLowerCase()
+    const cleanEmail = String(body.email || '').trim().toLowerCase()
+    const userId = body.userId || null
 
+    const supabaseClient = getSupabaseClient()
+
+    // -----------------------------------------------------------------------
+    // ACTION: VERIFY 6-digit Telegram Link Code
+    // -----------------------------------------------------------------------
+    if (action === 'verify') {
+      const cleanCode = String(body.code || '').trim()
+      const chatId = String(body.chatId || '').trim()
+      const verificationToken = String(body.verificationToken || '').trim()
+      const expiresAt = String(body.expiresAt || '').trim()
+
+      if (!/^\d{6}$/.test(cleanCode)) {
+        return res.status(400).json({
+          ok: false,
+          error: 'يرجى إدخال رمز توثيق مكون من 6 أرقام.',
+        })
+      }
+
+      const nowIso = new Date().toISOString()
+      let verified = false
+
+      // 1. Check public.otp_codes first
+      if (supabaseClient) {
+        const { data: otpRows } = await supabaseClient
+          .from('otp_codes')
+          .select('*')
+          .eq('code', cleanCode)
+          .eq('purpose', 'telegram_link')
+          .eq('used', false)
+          .gt('expires_at', nowIso)
+          .order('created_at', { ascending: false })
+          .limit(10)
+
+        if (otpRows && otpRows.length > 0) {
+          const tgFallbackEmail = `${cleanUsername}@telegram.local`
+          const matchedRow = otpRows.find((row) => {
+            const rowEmail = (row.email || '').toLowerCase()
+            const matchesEmail =
+              (cleanEmail && rowEmail === cleanEmail) ||
+              (cleanUsername && rowEmail === tgFallbackEmail)
+            const matchesUser = userId && row.user_id === userId
+            return matchesEmail || matchesUser || (!cleanEmail && !userId)
+          })
+
+          if (matchedRow) {
+            verified = true
+            await supabaseClient
+              .from('otp_codes')
+              .update({ used: true })
+              .eq('id', matchedRow.id)
+          }
+        }
+      }
+
+      // 2. Fallback: verify signed stateless token if DB insert was skipped/blocked
+      if (!verified && verificationToken && expiresAt && expiresAt > nowIso) {
+        const expectedToken = signVerificationToken({
+          username: cleanUsername,
+          chatId,
+          code: cleanCode,
+          expiresAt,
+        })
+        if (verificationToken === expectedToken) {
+          verified = true
+        }
+      }
+
+      if (!verified) {
+        return res.status(400).json({
+          ok: false,
+          error: 'رمز التحقق غير صحيح أو منتهي الصلاحية.',
+        })
+      }
+
+      // 3. Persist verified Telegram fields to public.users
+      if (supabaseClient) {
+        const updatePayload = {
+          telegram_username: cleanUsername,
+          telegram_chat_id: chatId || null,
+          telegram_verified: true,
+        }
+        if (userId) {
+          await supabaseClient.from('users').update(updatePayload).eq('id', userId)
+        } else if (cleanEmail) {
+          await supabaseClient
+            .from('users')
+            .update(updatePayload)
+            .ilike('email', cleanEmail)
+        }
+      }
+
+      return res.status(200).json({
+        ok: true,
+        telegram_username: cleanUsername,
+        telegram_chat_id: chatId,
+        telegram_verified: true,
+      })
+    }
+
+    // -----------------------------------------------------------------------
+    // ACTION: SEND 6-digit Telegram Link Code via Bot API
+    // -----------------------------------------------------------------------
     if (!cleanUsername) {
       return res.status(400).json({
         ok: false,
@@ -27,12 +167,21 @@ export default async function handler(req, res) {
 
     // Graceful simulation when TELEGRAM_BOT_TOKEN is not yet set in environment
     if (!botToken) {
+      const simChatId = `sim-${cleanUsername}`
+      const verificationToken = signVerificationToken({
+        username: cleanUsername,
+        chatId: simChatId,
+        code,
+        expiresAt,
+      })
       return res.status(200).json({
         ok: true,
         simulated: true,
-        chatId: `sim-${cleanUsername}`,
+        chatId: simChatId,
         botUsername: 'omars_team_waselna_resolve_otp_bot',
         code,
+        verificationToken,
+        expiresAt,
       })
     }
 
@@ -90,18 +239,8 @@ export default async function handler(req, res) {
     }
 
     // 3. Store verification OTP in public.otp_codes
-    const supabaseUrl = (
-      process.env.SUPABASE_URL ||
-      process.env.VITE_SUPABASE_URL ||
-      ''
-    ).trim()
-    const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
-
-    if (supabaseUrl && serviceKey) {
-      const supabaseAdmin = createClient(supabaseUrl, serviceKey, {
-        auth: { persistSession: false, autoRefreshToken: false },
-      })
-      await supabaseAdmin.from('otp_codes').insert({
+    if (supabaseClient) {
+      await supabaseClient.from('otp_codes').insert({
         user_id: userId || null,
         email: cleanEmail || `${cleanUsername}@telegram.local`,
         code,
@@ -142,11 +281,20 @@ export default async function handler(req, res) {
       })
     }
 
+    const verificationToken = signVerificationToken({
+      username: cleanUsername,
+      chatId: matchedChatId,
+      code,
+      expiresAt,
+    })
+
     return res.status(200).json({
       ok: true,
       simulated: false,
       chatId: matchedChatId,
       botUsername,
+      verificationToken,
+      expiresAt,
     })
   } catch (err) {
     console.error('telegram-link error:', err)
