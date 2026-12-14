@@ -38,9 +38,15 @@ export function mapDatabaseError(err) {
 
   if (
     code === '23503' ||
+    lower.includes('messages_ticket_id_fkey') ||
     lower.includes('tickets_order_id_fkey') ||
     lower.includes('foreign key constraint')
   ) {
+    if (lower.includes('messages_ticket_id_fkey')) {
+      return new Error(
+        'تعذر إرسال الرسالة: التذكرة المرتبطة غير موجودة في قاعدة البيانات أو تم حذفها.'
+      )
+    }
     return new Error(
       'رقم الطلب غير مسجل في النظام. يرجى التأكد من الرقم الصحيح أو ترك الحقل فارغاً.'
     )
@@ -429,20 +435,43 @@ export async function sendSupportReply({
     return newMessage
   }
 
+  // Ensure ticket exists in Supabase before inserting message (prevents messages_ticket_id_fkey)
+  const { data: existingTicket, error: checkErr } = await supabase
+    .from('tickets')
+    .select('id')
+    .eq('id', ticket.id)
+    .maybeSingle()
+
+  if (checkErr) throw mapDatabaseError(checkErr)
+
+  if (!existingTicket) {
+    const { error: upsertErr } = await supabase.from('tickets').upsert({
+      id: ticket.id,
+      customer_id: ticket.customer_id,
+      order_id: ticket.order_id || null,
+      intent: ticket.intent || 'Unknown',
+      priority: ticket.priority || 'Medium',
+      status: ticket.status || 'New',
+      sla_due_at: ticket.sla_due_at || new Date().toISOString(),
+      missing_fields: ticket.missing_fields || [],
+    })
+    if (upsertErr) throw mapDatabaseError(upsertErr)
+  }
+
   const { data: insertedMessage, error: msgError } = await supabase
     .from('messages')
     .insert(newMessage)
     .select()
     .single()
 
-  if (msgError) throw msgError
+  if (msgError) throw mapDatabaseError(msgError)
 
   const { error: ticketError } = await supabase
     .from('tickets')
     .update({ status: nextStatus })
     .eq('id', ticket.id)
 
-  if (ticketError) throw ticketError
+  if (ticketError) throw mapDatabaseError(ticketError)
 
   await createAuditLog({
     actor_type: 'Human Support',
@@ -562,10 +591,12 @@ export async function decideApprovalRequest({
   decision, // 'Approved' | 'Rejected'
   supervisorId,
   activeRole = 'Supervisor',
+  orderAmount = null,
 }) {
   const auth = authorizeRoleAccess({
     currentRole: activeRole,
     action: 'decide_approval',
+    orderAmount,
   })
   if (!auth.allowed) {
     await createAuditLog({
@@ -583,6 +614,7 @@ export async function decideApprovalRequest({
     throw new Error(auth.reason)
   }
 
+  const actorTypeLabel = activeRole === 'Support Agent' ? 'Human Support' : 'Supervisor'
   const decidedAt = new Date().toISOString()
   const nextTicketStatus = decision === 'Approved' ? 'Resolved' : 'Escalated'
   const auditEvent =
@@ -600,7 +632,7 @@ export async function decideApprovalRequest({
       if (targetTicket) targetTicket.status = nextTicketStatus
     }
     await createAuditLog({
-      actor_type: 'Supervisor',
+      actor_type: actorTypeLabel,
       actor_id: supervisorId,
       event: auditEvent,
       before_json: { approval_status: approval.status, ticket_status: ticket?.status },
@@ -618,7 +650,7 @@ export async function decideApprovalRequest({
     })
     .eq('id', approval.id)
 
-  if (appError) throw appError
+  if (appError) throw mapDatabaseError(appError)
 
   if (ticket) {
     const { error: ticketError } = await supabase
@@ -626,11 +658,11 @@ export async function decideApprovalRequest({
       .update({ status: nextTicketStatus })
       .eq('id', ticket.id)
 
-    if (ticketError) throw ticketError
+    if (ticketError) throw mapDatabaseError(ticketError)
   }
 
   await createAuditLog({
-    actor_type: 'Supervisor',
+    actor_type: actorTypeLabel,
     actor_id: supervisorId,
     event: auditEvent,
     before_json: { approval_status: approval.status, ticket_status: ticket?.status },
@@ -686,6 +718,7 @@ export async function updateCustomerTicket(
     const targetTicket = demoState.tickets.find((t) => t.id === ticketId)
     if (targetTicket) {
       targetTicket.order_id = cleanOrderId
+      targetTicket.description = cleanDesc
       targetTicket.missing_fields = missingFields
       targetTicket.status = nextStatus
     }
@@ -694,6 +727,16 @@ export async function updateCustomerTicket(
     )
     if (targetMsg) {
       targetMsg.content = cleanDesc
+    } else {
+      demoState.messages.push({
+        id: generateUuid(),
+        ticket_id: ticketId,
+        sender_type: 'Customer',
+        content: cleanDesc,
+        policy_id: null,
+        is_draft: false,
+        created_at: new Date().toISOString(),
+      })
     }
     await createAuditLog({
       actor_type: 'Customer',
@@ -725,6 +768,12 @@ export async function updateCustomerTicket(
 
   if (ticketError) throw mapDatabaseError(ticketError)
 
+  // Best-effort sync of tickets.description if that column exists in deployed schema
+  await supabase
+    .from('tickets')
+    .update({ description: cleanDesc })
+    .eq('id', ticketId)
+
   const { data: existingMsgs } = await supabase
     .from('messages')
     .select('id')
@@ -739,6 +788,16 @@ export async function updateCustomerTicket(
       .update({ content: cleanDesc })
       .eq('id', existingMsgs[0].id)
     if (msgError) throw mapDatabaseError(msgError)
+  } else {
+    const { error: insertMsgErr } = await supabase.from('messages').insert({
+      id: generateUuid(),
+      ticket_id: ticketId,
+      sender_type: 'Customer',
+      content: cleanDesc,
+      policy_id: null,
+      is_draft: false,
+    })
+    if (insertMsgErr) throw mapDatabaseError(insertMsgErr)
   }
 
   await createAuditLog({

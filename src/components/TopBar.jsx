@@ -1,5 +1,6 @@
 import {
   ShieldCheck,
+  ShieldAlert,
   Headphones,
   User,
   RefreshCw,
@@ -25,9 +26,15 @@ const ROLES = [
   },
   {
     id: 'Supervisor',
-    label: 'المشرف والحوكمة',
+    label: 'المشرف',
     sublabel: 'Supervisor',
     icon: ShieldCheck,
+  },
+  {
+    id: 'Security Admin',
+    label: 'أمن المعلومات (SOC)',
+    sublabel: 'Security Admin',
+    icon: ShieldAlert,
   },
 ]
 
@@ -61,31 +68,48 @@ export function TopBar({
           </div>
         </div>
 
-        {/* Demo Role Switcher */}
-        <div className="order-3 lg:order-2 w-full lg:w-auto flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 overflow-x-auto">
-          <span className="hidden xl:inline-block text-[11px] font-semibold text-slate-500 px-2 shrink-0">
-            وضع العرض السريع:
-          </span>
-          {ROLES.map((r) => {
-            const Icon = r.icon
-            const isActive = activeRole === r.id
+        {/* Role Navigation: Isolated badge when authenticated, 4-role Demo Switcher when guest */}
+        {authUser ? (
+          (() => {
+            const currentRoleObj =
+              ROLES.find((r) => r.id === activeRole) || ROLES[0]
+            const RoleIcon = currentRoleObj.icon
             return (
-              <button
-                key={r.id}
-                type="button"
-                onClick={() => onSelectRole(r.id)}
-                className={`flex-1 lg:flex-initial flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap ${
-                  isActive
-                    ? 'bg-white text-indigo-700 shadow-sm border border-slate-200/80'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span>{r.label}</span>
-              </button>
+              <div className="order-3 lg:order-2 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold shadow-sm">
+                <RoleIcon className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>{currentRoleObj.label}</span>
+                <span className="text-[10px] font-mono text-slate-300 border-s border-slate-700 ps-2">
+                  {currentRoleObj.sublabel}
+                </span>
+              </div>
             )
-          })}
-        </div>
+          })()
+        ) : (
+          <div className="order-3 lg:order-2 w-full lg:w-auto flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 overflow-x-auto">
+            <span className="hidden xl:inline-block text-[11px] font-semibold text-slate-500 px-2 shrink-0">
+              وضع العرض السريع:
+            </span>
+            {ROLES.map((r) => {
+              const Icon = r.icon
+              const isActive = activeRole === r.id
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => onSelectRole(r.id)}
+                  className={`flex-1 lg:flex-initial flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap ${
+                    isActive
+                      ? 'bg-white text-indigo-700 shadow-sm border border-slate-200/80'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{r.label}</span>
+                </button>
+              )
+            })}
+          </div>
+        )}
 
         {/* Status & Auth Controls */}
         <div className="order-2 lg:order-3 flex items-center gap-1.5 sm:gap-2">

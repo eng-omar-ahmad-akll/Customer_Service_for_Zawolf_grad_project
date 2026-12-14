@@ -8,6 +8,7 @@ import { AuthModal } from './components/AuthModal'
 import { CustomerPortal } from './components/CustomerPortal'
 import { SupportAgentView } from './components/SupportAgentView'
 import { SupervisorView } from './components/SupervisorView'
+import { SocSecurityPanel } from './components/SocSecurityPanel'
 
 export function App() {
   const [activeRole, setActiveRole] = useState('Customer')
@@ -162,20 +163,21 @@ export function App() {
 
   async function handleSelectRole(targetRole) {
     const authenticatedRole = authUser?.user_metadata?.role
-    if (authenticatedRole === 'Customer' && targetRole !== 'Customer') {
+    if (authenticatedRole && targetRole !== authenticatedRole) {
       const auth = authorizeRoleAccess({
-        currentRole: 'Customer',
+        currentRole: authenticatedRole,
         targetView: targetRole,
       })
       if (!auth.allowed) {
         await createAuditLog({
           actor_type: 'System',
-          actor_id: activeCustomerId,
+          actor_id: authUser.id || activeCustomerId,
           event: auth.eventType,
           before_json: null,
           after_json: {
             severity: 'HIGH',
             threat_category: 'OWASP_A01_UNAUTHORIZED_VIEW',
+            current_role: authenticatedRole,
             attempted_view: targetRole,
           },
         })
@@ -188,8 +190,7 @@ export function App() {
     setActiveRole(targetRole)
   }
 
-  const effectiveRole =
-    authUser?.user_metadata?.role === 'Customer' ? 'Customer' : activeRole
+  const effectiveRole = authUser?.user_metadata?.role || activeRole
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50" dir="rtl">
@@ -238,7 +239,7 @@ export function App() {
             approvalRequests={hubData.approval_requests}
             onDataChanged={() => loadData(true)}
           />
-        ) : (
+        ) : effectiveRole === 'Supervisor' ? (
           <SupervisorView
             supervisorId={activeSupervisorId}
             tickets={hubData.tickets}
@@ -248,6 +249,8 @@ export function App() {
             auditLogs={hubData.audit_logs}
             onDataChanged={() => loadData(true)}
           />
+        ) : (
+          <SocSecurityPanel auditLogs={hubData.audit_logs} />
         )}
       </main>
 

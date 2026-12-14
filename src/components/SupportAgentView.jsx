@@ -13,18 +13,24 @@ import {
   CheckCircle2,
   XCircle,
   ArrowRight,
+  Clock,
+  Ticket,
 } from 'lucide-react'
 import {
   sendSupportReply,
   requestSensitiveApproval,
+  decideApprovalRequest,
+  mapDatabaseError,
 } from '../services/resolveApi'
 import {
   StatusBadge,
   PriorityBadge,
   IntentBadge,
   SlaBadge,
+  ApprovalStatusBadge,
 } from './StatusBadge'
 import {
+  ACTION_TYPE_LABELS,
   formatCurrencyEGP,
   formatDateTimeAr,
   STATUS_CONFIG,
@@ -46,6 +52,9 @@ export function SupportAgentView({
     tickets[0]?.id || null
   )
   const [mobilePane, setMobilePane] = useState('queue') // 'queue' | 'detail' on < lg screens
+  const [activeAgentTab, setActiveAgentTab] = useState('tickets') // 'tickets' | 'approvals'
+  const [decidingApprovalId, setDecidingApprovalId] = useState(null)
+  const [approvalFeedback, setApprovalFeedback] = useState(null)
 
   // Composer state
   const [selectedPolicyId, setSelectedPolicyId] = useState('')
@@ -148,10 +157,41 @@ export function SupportAgentView({
     } catch (err) {
       setActionFeedback({
         type: 'error',
-        text: err.message || 'فشل إرسال الرد.',
+        text: mapDatabaseError(err).message || 'فشل إرسال الرد.',
       })
     } finally {
       setSendingReply(false)
+    }
+  }
+
+  async function handleAgentApprovalDecision(approval, decision, orderAmount) {
+    const ticket = tickets.find((t) => t.id === approval.ticket_id) || null
+    setDecidingApprovalId(approval.id)
+    setApprovalFeedback(null)
+    try {
+      await decideApprovalRequest({
+        approval,
+        ticket,
+        decision,
+        supervisorId: agentId,
+        activeRole: 'Support Agent',
+        orderAmount,
+      })
+      setApprovalFeedback({
+        type: 'success',
+        text:
+          decision === 'Approved'
+            ? 'تم اعتماد الطلب منخفض القيمة بنجاح وتحديث حالة التذكرة.'
+            : 'تم رفض الطلب وتصعيد التذكرة.',
+      })
+      await onDataChanged?.()
+    } catch (err) {
+      setApprovalFeedback({
+        type: 'error',
+        text: mapDatabaseError(err).message,
+      })
+    } finally {
+      setDecidingApprovalId(null)
     }
   }
 
@@ -178,7 +218,7 @@ export function SupportAgentView({
     } catch (err) {
       setActionFeedback({
         type: 'error',
-        text: err.message || 'فشل إنشاء طلب الموافقة.',
+        text: mapDatabaseError(err).message || 'فشل إنشاء طلب الموافقة.',
       })
     } finally {
       setSubmittingEscalation(false)
@@ -195,8 +235,176 @@ export function SupportAgentView({
   const isBlockedByApproval =
     selectedTicket?.status === 'Awaiting Approval' || Boolean(pendingApproval)
 
+  const pendingApprovalsCount = useMemo(
+    () => approvalRequests.filter((a) => a.status === 'Pending').length,
+    [approvalRequests]
+  )
+
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+    <div className="space-y-4">
+      {/* Agent Workspace Navigation Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-2 rounded-2xl border border-slate-200 shadow-sm">
+        <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={() => setActiveAgentTab('tickets')}
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
+              activeAgentTab === 'tickets'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <Ticket className="w-4 h-4" />
+            <span>مساحة التذاكر ({tickets.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveAgentTab('approvals')}
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
+              activeAgentTab === 'approvals'
+                ? 'bg-purple-700 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <Clock className="w-4 h-4" />
+            <span>طلبات الموافقة المعلقة ({pendingApprovalsCount})</span>
+          </button>
+        </div>
+        <span className="hidden md:inline-block text-[11px] text-slate-400 px-2">
+          الحد التلقائي للأخصائي: ≤ 1,000 ج.م (أعلى من ذلك يُحال للمشرف)
+        </span>
+      </div>
+
+      {activeAgentTab === 'approvals' ? (
+        <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                طلبات الموافقة المعلقة وسجل القرارات
+              </h2>
+              <p className="text-xs text-slate-500">
+                متابعة طلبات الاسترداد والإلغاء: يمكن اعتماد الطلبات منخفضة القيمة (≤ 1,000 ج.م) أو إحالة المبالغ الأعلى للمشرف
+              </p>
+            </div>
+          </div>
+
+          {approvalFeedback && (
+            <div
+              className={`m-4 flex items-center gap-2 p-3 rounded-xl text-xs border ${
+                approvalFeedback.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{approvalFeedback.text}</span>
+            </div>
+          )}
+
+          {approvalRequests.length === 0 ? (
+            <div className="p-10 text-center text-xs text-slate-400">
+              لا توجد طلبات موافقة مسجلة حالياً.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {approvalRequests.map((approval) => {
+                const ticket = tickets.find((t) => t.id === approval.ticket_id)
+                const order = ticket?.order_id
+                  ? orders.find((o) => o.id === ticket.order_id)
+                  : null
+                const orderAmount = order ? Number(order.amount) : null
+                const isLowTierEligible =
+                  approval.status === 'Pending' &&
+                  typeof orderAmount === 'number' &&
+                  orderAmount > 0 &&
+                  orderAmount <= 1000
+                const isBusy = decidingApprovalId === approval.id
+
+                return (
+                  <div
+                    key={approval.id}
+                    className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/60 transition"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-extrabold text-slate-900">
+                          {ACTION_TYPE_LABELS[approval.action_type] ||
+                            approval.action_type}
+                        </span>
+                        <ApprovalStatusBadge status={approval.status} />
+                        {ticket && (
+                          <span className="font-mono text-xs px-2 py-0.5 rounded bg-slate-900 text-white">
+                            {ticket.order_id || 'بدون رقم طلب'}
+                          </span>
+                        )}
+                        {order && (
+                          <span className="text-xs font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">
+                            {formatCurrencyEGP(order.amount)}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-700">
+                        <strong className="text-slate-900">السبب: </strong>
+                        {approval.reason}
+                      </p>
+                      {approval.decided_at && (
+                        <p className="text-[11px] text-slate-400">
+                          تاريخ القرار: {formatDateTimeAr(approval.decided_at)}
+                        </p>
+                      )}
+                    </div>
+
+                    {approval.status === 'Pending' && (
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {isLowTierEligible ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                handleAgentApprovalDecision(
+                                  approval,
+                                  'Approved',
+                                  orderAmount
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition"
+                            >
+                              <CheckCircle2 className="w-4 h-4" />
+                              <span>اعتماد (≤ 1000 ج.م)</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                handleAgentApprovalDecision(
+                                  approval,
+                                  'Rejected',
+                                  orderAmount
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold transition"
+                            >
+                              <XCircle className="w-4 h-4" />
+                              <span>رفض</span>
+                            </button>
+                          </>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-50 text-purple-800 border border-purple-200 text-xs font-bold">
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>بانتظار موافقة المشرف</span>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </section>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
       {/* Ticket Queue Pane */}
       <aside
         className={`lg:col-span-4 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col max-h-[calc(100vh-140px)] ${
@@ -599,6 +807,8 @@ export function SupportAgentView({
           </>
         )}
       </main>
+    </div>
+      )}
     </div>
   )
 }

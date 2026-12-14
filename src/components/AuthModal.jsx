@@ -204,6 +204,7 @@ export function AuthModal({ isOpen, onClose, onAuthSuccess }) {
                   <option value="Customer">عميل (Customer)</option>
                   <option value="Support Agent">أخصائي دعم (Support Agent)</option>
                   <option value="Supervisor">مشرف (Supervisor)</option>
+                  <option value="Security Admin">مسؤول أمن المعلومات (Security Admin / SOC)</option>
                 </select>
               </div>
             </>

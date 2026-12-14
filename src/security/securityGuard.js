@@ -203,7 +203,8 @@ export function resetRateLimit(sessionKey = 'default-session') {
 }
 
 /**
- * Enforce OWASP A01 RBAC & IDOR protection.
+ * Enforce OWASP A01 RBAC & IDOR protection across 4 distinct roles:
+ * Customer | Support Agent | Supervisor | Security Admin
  */
 export function authorizeRoleAccess({
   currentRole,
@@ -211,17 +212,15 @@ export function authorizeRoleAccess({
   targetCustomerId = null,
   recordCustomerId = null,
   action = null,
+  orderAmount = null,
 }) {
-  // 1. View-level access control
-  if (
-    currentRole === 'Customer' &&
-    (targetView === 'Support Agent' || targetView === 'Supervisor' || targetView === 'SOC')
-  ) {
+  // 1. Strict View-level access control
+  if (targetView && currentRole && targetView !== currentRole) {
     return {
       allowed: false,
       eventType: 'SECURITY_ALERT_UNAUTHORIZED_ACCESS',
       severity: 'HIGH',
-      reason: 'وصول غير مصرح به: حساب العميل لا يملك صلاحية فتح لوحة الدعم أو المشرف.',
+      reason: `وصول غير مصرح به: دور (${currentRole}) لا يملك صلاحية فتح واجهة (${targetView}).`,
     }
   }
 
@@ -240,31 +239,40 @@ export function authorizeRoleAccess({
     }
   }
 
-  // 3. Action-level RBAC (Supervisor-only sensitive approvals)
+  // 3. Action-level RBAC (Sensitive approvals)
   if (
-    (action === 'approve_refund' ||
-      action === 'reject_refund' ||
-      action === 'decide_approval') &&
+    action === 'approve_refund' ||
+    action === 'reject_refund' ||
+    action === 'decide_approval'
+  ) {
+    const isLowTierEligible =
+      currentRole === 'Support Agent' &&
+      action === 'decide_approval' &&
+      typeof orderAmount === 'number' &&
+      orderAmount > 0 &&
+      orderAmount <= 1000
+
+    if (currentRole !== 'Supervisor' && !isLowTierEligible) {
+      return {
+        allowed: false,
+        eventType: 'SECURITY_ALERT_UNAUTHORIZED_ACCESS',
+        severity: 'HIGH',
+        reason: 'إجراء محظور: اعتماد أو رفض الطلبات عالية القيمة مقتصر على المشرف (Supervisor) فقط.',
+      }
+    }
+  }
+
+  // 4. Support-only actions blocked for Customer & Security Admin
+  if (
+    (action === 'send_support_reply' || action === 'request_approval') &&
+    currentRole !== 'Support Agent' &&
     currentRole !== 'Supervisor'
   ) {
     return {
       allowed: false,
       eventType: 'SECURITY_ALERT_UNAUTHORIZED_ACCESS',
       severity: 'HIGH',
-      reason: 'إجراء محظور: اعتماد أو رفض طلبات الاسترداد مقتصر على المشرف (Supervisor) فقط.',
-    }
-  }
-
-  // 4. Support-only actions blocked for Customer
-  if (
-    (action === 'send_support_reply' || action === 'request_approval') &&
-    currentRole === 'Customer'
-  ) {
-    return {
-      allowed: false,
-      eventType: 'SECURITY_ALERT_UNAUTHORIZED_ACCESS',
-      severity: 'HIGH',
-      reason: 'إجراء غير مصرح به لحساب العميل.',
+      reason: 'إجراء غير مصرح به لهذا الدور.',
     }
   }
 
